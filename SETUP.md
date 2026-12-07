@@ -135,6 +135,7 @@ NET="..."             # only for step 6
 AGENT='codex'         # only if the user wants Codex by default on this computer
 CLAUDE_ARGS='...'     # flags for claude; rc's default is --permission-mode auto
 CODEX_ARGS='...'      # flags for codex; rc's default is --approve-for-me
+CODEX_REMOTE='off'    # only if the user's ChatGPT account can't use Codex remote control
 ```
 
 ### Codex (only if the user wants Codex sessions)
@@ -145,7 +146,11 @@ Codex's background server, ask the user before running `ssh <computer> codex rem
 start`: the restart cuts off Codex sessions running there. If Codex isn't signed in, the user
 runs `ssh -t <computer> codex` and signs in with ChatGPT. To see sessions in the Codex app, the
 user pairs the computer once in the app (Settings > Connections);
-`ssh <computer> codex remote-control pair` prints a manual pairing code.
+`ssh <computer> codex remote-control pair` prints a manual pairing code. If remote control is
+refused ("Contact your ChatGPT workspace administrator"), the account doesn't allow it, so every
+computer signed into that account fails the same way. Tell the user; if they want Codex sessions
+anyway, set `CODEX_REMOTE='off'` (sessions run in tmux and they attach with rc) and run
+`rc doctor <computer> --codex` again.
 
 ## 6. Networks (only if SSH works on some networks but not others)
 

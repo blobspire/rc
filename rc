@@ -48,6 +48,9 @@ session starts in that folder and the remaining words are its name. With DIR='~/
 Options:
   --codex             run Codex instead of Claude Code (control it from the Codex app)
   --claude            run Claude Code (the default, unless the computer's AGENT setting says codex)
+  --no-remote         Codex only: run it without Codex remote control, so the Codex app can't see
+                      it; attach with rc to use it (it keeps running when you disconnect)
+  --remote            Codex only: use remote control even if CODEX_REMOTE='off' in the settings
   -C, --dir <folder>  folder to start in, on that computer (default: its DIR setting, else ~/rc);
                       turns off the project lookup, so every word is part of the name
   -a, --attach        attach after starting, even with -p
@@ -80,6 +83,7 @@ load_computer() {
     ""|-*|*[!A-Za-z0-9._@:-]*) die "'$C' doesn't look like a computer name (anything 'ssh <name>' reaches)" ;;
   esac
   SSH_HOST=$C DIR="" NET="" AGENT=claude CLAUDE_ARGS="--permission-mode auto" CODEX_ARGS="--approve-for-me"
+  CODEX_REMOTE=on
   CFILE=$CONF_DIR/computers/$C
   # shellcheck source=/dev/null
   if [ -f "$CONF_DIR/config" ]; then . "$CONF_DIR/config"; fi
@@ -93,6 +97,16 @@ load_computer() {
 # RC_ARGS adds flags for one run; a permission flag there replaces rc's default permission flag.
 use_agent() {
   [ -z "${1:-}" ] || AGENT=$1
+  [ -z "${2:-}" ] || CODEX_REMOTE=$2
+  case $CODEX_REMOTE in
+    on|off) ;;
+    *) die "CODEX_REMOTE must be on or off, not '$CODEX_REMOTE' (check $CFILE and $CONF_DIR/config)" ;;
+  esac
+  if [ "$AGENT" = claude ] && [ "${2:-}" = off ]; then
+    die "--no-remote is for Codex (add --codex); Claude Code sessions always use Remote Control"
+  fi
+  # What the remote side gets: whether to turn Codex remote control on for this session.
+  REMOTE_MODE=on; [ "$AGENT" = claude ] || REMOTE_MODE=$CODEX_REMOTE
   case $AGENT in
     claude)
       AGENT_NAME="Claude Code" ARGS=$CLAUDE_ARGS
@@ -124,6 +138,7 @@ remember() {
 # AGENT='claude'             # claude or codex; --codex or --claude picks one for a single run
 # CLAUDE_ARGS='--permission-mode auto'               # flags for claude
 # CODEX_ARGS='--approve-for-me'                      # flags for codex
+# CODEX_REMOTE='on'          # off: run Codex without remote control (attach with rc to use it)
 EOF
 }
 
@@ -257,6 +272,7 @@ ls)
   printf '%s\n' "$names" | while IFS= read -r n; do
     a=$(cat "$S/$n.agent" 2>/dev/null)
     case $a in
+      "codex local") u="Codex, no remote control: attach to use it" ;;
       codex*) u="Codex: in the Codex app${a#codex}" ;;
       *) u=$(url_of "$n"); u=${u:-(no control URL on screen)} ;;
     esac
@@ -283,7 +299,7 @@ kill)
   fi
   ;;
 start)
-  name=$1 dir=$2 mk=$3 args=$4 pb64=$5 auto=$6 wait=$7 agent=${8:-claude}
+  name=$1 dir=$2 mk=$3 args=$4 pb64=$5 auto=$6 wait=$7 agent=${8:-claude} rcmode=${9:-on}
   has_tmux || { echo "error tmux"; return 0; }
   if alive "$name"; then
     if [ "$auto" = 1 ]; then
@@ -299,12 +315,22 @@ start)
     else echo "error nodir $d"; return 0; fi
   fi
   mkdir -p "$S" || { echo "error couldn't create $S"; return 0; }
-  rchost=""
-  if [ "$agent" = codex ]; then
+  rchost="" marker=$agent
+  if [ "$agent" = codex ] && [ "$rcmode" = off ]; then
+    # No remote control: the session lives only in tmux. Keep it off Codex's background server
+    # too, so a restart or update of that server can't cut it off.
+    marker="codex local"
+    if "$bin" features list 2>/dev/null | awk '$1 == "daemon_auto_start" { f = 1 } END { exit !f }'; then
+      args="--disable daemon_auto_start $args"
+    fi
+  elif [ "$agent" = codex ]; then
     rcout=$(codex_remote "$bin"); rcok=$?
     printf '%s\n' "$rcout"
     [ $rcok = 0 ] || return 0
     rchost=${rcout#rchost }
+    marker="codex as $rchost"
+  fi
+  if [ "$agent" = codex ]; then
     # Unattended sessions can't answer the update prompt, and --approve-for-me is newer than
     # some installs: without it, Codex runs with its own permission settings.
     args="-c check_for_update_on_startup=false $args"
@@ -333,12 +359,12 @@ start)
     echo 'exec "${SHELL:-/bin/bash}" -l'
   } > "$S/$name.sh" && chmod +x "$S/$name.sh" || { echo "error couldn't write $S/$name.sh"; return 0; }
   rm -f "$S/$name.exited"
-  echo "$agent${rchost:+ as $rchost}" > "$S/$name.agent"
+  echo "$marker" > "$S/$name.agent"
   tmux new-session -d -s "$name" -x 200 -y 50 -c "$d" "$S/$name.sh" || { echo "error tmux couldn't start the session"; return 0; }
   echo "created $name"
   echo "cwd $d"
   [ "$wait" -gt 0 ] || return 0
-  i=0; out=""
+  i=0; out=""; seen=0
   while [ "$i" -lt "$wait" ]; do
     alive "$name" || { echo "warn died"; break; }
     out=$(pane "$name")
@@ -356,7 +382,11 @@ start)
       *"Remote Control requires"*|*"Remote Control is disabled"*|*"Remote Control isn't enabled"*|\
       *"Remote Control was turned off"*|*"Remote Control is only available"*) echo "warn rc"; break ;;
       *"[$agent exited with code"*) echo "warn exited"; break ;;
-      *"OpenAI Codex (v"*) [ "$agent" = codex ] && { echo "ready"; return 0; } ;;
+      *"OpenAI Codex (v"*)
+        # Codex draws its banner for a moment before it asks about trust, so the banner means
+        # ready only once it has stayed up for a few seconds.
+        if [ "$agent" = codex ]; then seen=$((seen + 1)); [ $seen -lt 3 ] || { echo "ready"; return 0; }; fi ;;
+      *) seen=0 ;;
     esac
     sleep 1; i=$((i + 1))
   done
@@ -364,7 +394,7 @@ start)
   printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -n 15 | sed 's/^/pane /'
   ;;
 doctor)
-  dir=$1 mk=$2 agent=${3:-claude}
+  dir=$1 mk=$2 agent=${3:-claude} rcmode=${4:-on}
   echo "ok $(hostname) ($(uname -s) $(uname -r))"
   if has_tmux; then echo "ok $(tmux -V)"
   else echo "fail tmux isn't installed. Debian/Ubuntu: sudo apt install tmux; Fedora: sudo dnf install tmux; macOS: brew install tmux"; fi
@@ -373,7 +403,8 @@ doctor)
     if codex=$(find_bin codex); then
       v=$($t "$codex" --version </dev/null 2>/dev/null | head -n 1 | awk '{print $NF}')
       echo "ok Codex ${v:-?} at $codex"
-      if ! $t "$codex" remote-control --help </dev/null >/dev/null 2>&1; then
+      if [ "$rcmode" = off ]; then echo "ok remote control is off for this computer in rc's settings, so rc doesn't check it"
+      elif ! $t "$codex" remote-control --help </dev/null >/dev/null 2>&1; then
         echo "fail Codex ${v:-?} has no remote control. Update it: codex update"
       elif [ "$($t "$codex" features list </dev/null 2>/dev/null | awk '$1 == "daemon_auto_start" { print $NF }')" != true ]; then
         echo "fail Codex ${v:-?} doesn't run sessions on its background server, so the Codex app can't reach them. Update it: codex update"
@@ -468,6 +499,10 @@ kill_session() {
   echo "Stopped '$1' on $C."
 }
 
+codex_local_hint() {
+  printf '%s' "To run Codex there without remote control (attach with rc to use it; it keeps running when you disconnect), add --no-remote, or set CODEX_REMOTE='off' in $CFILE."
+}
+
 codex_off_msg() {
   printf '%s' "Codex remote control is off on $C, and turning it on restarts Codex's background server there, which cuts off any Codex sessions running on $C now. When that's OK, run 'ssh $SSH_HOST codex remote-control start' once, then try again."
 }
@@ -478,7 +513,7 @@ start_failed() {
     claude) die "Claude Code isn't installed on $C, or rc can't find it. Install it there: curl -fsSL https://claude.ai/install.sh | bash" ;;
     codex) die "Codex isn't installed on $C, or rc can't find it. Install it there: npm install -g @openai/codex (then sign in once: ssh -t $SSH_HOST codex)" ;;
     codexoff) die "$(codex_off_msg)" ;;
-    codexrc) printf '%s' "$2" >&2; die "Codex remote control on $C isn't connecting, so the Codex app can't reach a session there ('codex remote-control start' output above). Nothing was started." ;;
+    codexrc) printf '%s' "$2" >&2; die "Codex remote control on $C isn't connecting, so the Codex app can't reach a session there ('codex remote-control start' output above). Nothing was started. $(codex_local_hint)" ;;
     nodir\ *) die "the folder ${1#nodir } doesn't exist on $C. Create it, or change DIR in $CFILE (quote a leading ~ so it means $C's home: DIR='~/code')." ;;
     *) die "couldn't start the session on $C: $1" ;;
   esac
@@ -490,7 +525,7 @@ start_session() {
   local err="" rchost="" noauto=0
   [ "$have_prompt" = 1 ] && pb64=$(printf '%s' "$prompt" | base64 | tr -d '\n')
   [ "$attach" = 1 ] && wait=0
-  out=$(remote start "$name" "$DIR" "$mk" "$ARGS" "$pb64" "$auto" "$wait" "$AGENT") ||
+  out=$(remote start "$name" "$DIR" "$mk" "$ARGS" "$pb64" "$auto" "$wait" "$AGENT" "$REMOTE_MODE") ||
     die "lost the SSH connection to $C while starting '$name'"
   while IFS= read -r line; do
     kind=${line%% *}; rest=${line#* }
@@ -524,6 +559,8 @@ EOF
   [ -z "$url" ] || echo "Control URL: $url"
   if [ -n "$rchost" ]; then
     echo "Remote control: open $rchost in the Codex app (or ChatGPT's Codex tab); the session is in its list."
+  elif [ "$AGENT" = codex ] && [ "$REMOTE_MODE" = off ] && [ $existed = 0 ]; then
+    echo "No remote control, so the Codex app can't see it. It keeps running on $C when you disconnect."
   fi
   [ $noauto = 0 ] || say "note: Codex on $C doesn't have --approve-for-me, so the session uses Codex's own permission settings. Update it: ssh $SSH_HOST codex update"
   case $warning in
@@ -577,8 +614,9 @@ ls_all() {
 }
 
 doctor() {
-  load_computer "$1"; use_agent "${2:-}"
+  load_computer "$1"; use_agent "${2:-}" "${3:-}"
   local flag=""; [ "$AGENT" = claude ] || flag=" --codex"
+  [ "${3:-}" != off ] || flag="$flag --no-remote"
   local dir=${DIR:-$DEFAULT_DIR} mk=0 fails=0 out line kind rest trusted="" probe url rchost warning err screen
   [ -n "$DIR" ] || mk=1
   echo "rc doctor: $C"
@@ -587,6 +625,7 @@ doctor() {
   echo "  folder:   $dir"
   echo "  network:  ${NET:-none}"
   echo "  agent:    $AGENT $ARGS"
+  [ "$REMOTE_MODE" = on ] || echo "  remote:   off (CODEX_REMOTE or --no-remote: Codex runs without remote control)"
   echo
   if reach 6; then
     ok "SSH to $SSH_HOST works"
@@ -599,7 +638,7 @@ doctor() {
     return 1
   fi
   remember
-  out=$(remote doctor "$dir" "$mk" "$AGENT") || { bad "SSH dropped while checking $C"; return 1; }
+  out=$(remote doctor "$dir" "$mk" "$AGENT" "$REMOTE_MODE") || { bad "SSH dropped while checking $C"; return 1; }
   while IFS= read -r line; do
     kind=${line%% *}; rest=${line#* }
     case $kind in
@@ -613,10 +652,11 @@ doctor() {
 $out
 EOF
   if [ $fails -gt 0 ]; then echo; echo "Fix the problems above, then run: rc doctor $C$flag"; return 1; fi
-  if [ "$AGENT" = codex ]; then echo "  ...   starting a test session (it shows up briefly in the Codex app)"
+  if [ "$AGENT" = codex ] && [ "$REMOTE_MODE" = off ]; then echo "  ...   starting a test session"
+  elif [ "$AGENT" = codex ]; then echo "  ...   starting a test session (it shows up briefly in the Codex app)"
   else echo "  ...   starting a test session (it shows up briefly in your claude.ai session list)"; fi
   probe=rc-doctor-$$
-  out=$(remote start "$probe" "$dir" "$mk" "$ARGS" "" 0 "$WAIT_SECS" "$AGENT")
+  out=$(remote start "$probe" "$dir" "$mk" "$ARGS" "" 0 "$WAIT_SECS" "$AGENT" "$REMOTE_MODE")
   remote kill "$probe" >/dev/null 2>&1
   # Don't leave behind a start folder that only this failed test created.
   if ! printf '%s\n' "$out" | grep -q '^url ' && printf '%s\n' "$out" | grep -q '^made '; then
@@ -631,6 +671,13 @@ EOF
   if [ -n "$url" ]; then
     ok "Remote Control works: a test session connected, then rc stopped it"
     echo; echo "All good. Try: rc $C <name>"
+    return 0
+  fi
+  if [ "$AGENT" = codex ] && [ "$REMOTE_MODE" = off ] && printf '%s\n' "$out" | grep -qx ready; then
+    ok "a test Codex session started without remote control, then rc stopped it"
+    echo
+    echo "All good. Try: rc $C <name> --codex$([ "${3:-}" = off ] && printf ' --no-remote')"
+    echo "Sessions don't show up in the Codex app; attach with rc to use them."
     return 0
   fi
   if [ "$AGENT" = codex ] && printf '%s\n' "$out" | grep -qx ready; then
@@ -672,7 +719,8 @@ EOF
         tmux|claude|codex) bad "a required program is missing on $C ($err)" ;;
         codexoff) bad "$(codex_off_msg)" ;;
         codexrc) bad "Codex remote control isn't connecting ('codex remote-control start' output):"
-           printf '%s\n' "$screen" ;;
+           printf '%s\n' "$screen"
+           echo "        $(codex_local_hint)" ;;
         nodir\ *) bad "the folder ${err#nodir } doesn't exist on $C. Create it, or change DIR in $CFILE." ;;
         ?*) bad "couldn't start a session: $err" ;;
         *) bad "the test session didn't come up (${warning:-timed out}). Its screen:"
@@ -690,15 +738,18 @@ main() {
     -V|--version|version) echo "rc $VERSION ($RC_HOME)"; return 0 ;;
     ls) ls_all; return ;;
     doctor)
-      shift; local dc="" da=""
+      shift; local dc="" da="" dr=""
       while [ $# -gt 0 ]; do
-        case $1 in --codex) da=codex ;; --claude) da=claude ;; -*) die "unknown option: $1 (see rc --help)" ;; *) dc=$1 ;; esac
+        case $1 in
+          --codex) da=codex ;; --claude) da=claude ;; --no-remote) dr=off ;; --remote) dr=on ;;
+          -*) die "unknown option: $1 (see rc --help)" ;; *) dc=$1 ;;
+        esac
         shift
       done
-      [ -n "$dc" ] || die "usage: rc doctor <computer> [--codex]"; doctor "$dc" "$da"; return ;;
+      [ -n "$dc" ] || die "usage: rc doctor <computer> [--codex [--no-remote]]"; doctor "$dc" "$da" "$dr"; return ;;
   esac
   local computer=$1; shift
-  local agent_opt="" mode="" attach_flag=0 have_prompt=0 prompt="" dir_opt="" words="" name trimmed first rest auto=0 mk=0 attach=1
+  local agent_opt="" remote_opt="" mode="" attach_flag=0 have_prompt=0 prompt="" dir_opt="" words="" name trimmed first rest auto=0 mk=0 attach=1
   while [ $# -gt 0 ]; do
     case $1 in
       -d|--detach) mode="detach" ;;
@@ -707,6 +758,8 @@ main() {
       -a|--attach) attach_flag=1 ;;
       --codex) agent_opt=codex ;;
       --claude) agent_opt=claude ;;
+      --no-remote) remote_opt=off ;;
+      --remote) remote_opt=on ;;
       -p|--prompt) [ $# -ge 2 ] || die "-p needs a prompt (or - to read it from stdin)"; have_prompt=1; prompt=$2; shift ;;
       -C|--dir) [ $# -ge 2 ] || die "$1 needs a folder"; dir_opt=$2; shift ;;
       -h|--help) usage; return 0 ;;
@@ -719,7 +772,7 @@ main() {
   if [ $have_prompt = 1 ] && [ "$prompt" = - ]; then prompt=$(cat); fi
   if [ $have_prompt = 1 ] && [ -z "$prompt" ]; then die "the prompt is empty"; fi
 
-  load_computer "$computer"; use_agent "$agent_opt"
+  load_computer "$computer"; use_agent "$agent_opt" "$remote_opt"
   [ -z "$dir_opt" ] || DIR=$dir_opt
   if [ -z "$DIR" ]; then DIR=$DEFAULT_DIR; mk=1; fi
 

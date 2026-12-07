@@ -48,6 +48,15 @@ case $name in
     echo "  Trust this folder? Codex can read, edit, and run files here."
     echo "› 1. Trust and continue"
     sleep 600 ;;
+  *flash*)
+    # Real Codex draws its banner for a moment, then asks about trust (on the alternate screen).
+    printf '\033[?1049h\033[H'
+    echo "  >_ OpenAI Codex (v0.174.0)"
+    sleep 1
+    printf '\033[2J\033[H'
+    echo "  Trust this folder? Codex can read, edit, and run files here."
+    echo "› 1. Trust and continue"
+    sleep 600 ;;
   *crash*) echo "something went wrong"; exit 3 ;;
   *silent*) sleep 600 ;;
 esac

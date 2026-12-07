@@ -184,6 +184,8 @@ rm -f "$R/codex-old"
 run box -d cx-trust --codex; check "codex: the trust question is detected" has "waiting for you to trust"
                         check "...as Codex's question" has "Codex asks once per folder"
                         check "...and exits 2" code 2
+run box -d cx-flash --codex; check "codex: the banner before the trust question isn't taken as ready" has "waiting for you to trust"
+                        check "...and exits 2" code 2
 run box -d cx-crash --codex; check "codex exiting is reported" has "codex exited right after starting"
 touch "$R/codex-rc-broken"
 run box -d cx-norc --codex; check "codex: a remote-control failure shows its output" has "not signed in to ChatGPT"
@@ -193,6 +195,28 @@ touch "$R/codex-rc-denied"
 run box -d cx-denied --codex; check "codex: a refused connection isn't reported as working" lacks "Started"
                         check "...and shows the reason from Codex's log" has "workspace administrator"
                         check "...and exits 1" code 1
+                        check "...and suggests running without remote control" has "add --no-remote"
+# Without remote control: rc never asks Codex for it, so a refusing account doesn't matter.
+run box -d cx-local --codex --no-remote
+check "codex --no-remote starts even where remote control is refused" has "Started Codex session 'cx-local'"
+check "...and exits 0" code 0
+check "...and says the app can't see it" has "No remote control, so the Codex app can't see it"
+check "...keeping it off Codex's background server" args_are cx-local -c check_for_update_on_startup=false --disable daemon_auto_start --approve-for-me
+run box;                check "the list marks sessions without remote control" has "Codex, no remote control: attach to use it"
+run box -k cx-local;    check "...and they stop the same way" has "Stopped 'cx-local'"
+printf "AGENT=codex\nCODEX_REMOTE=off\n" > "$T/config/computers/localbox"
+run localbox -d by-setting-local; check "CODEX_REMOTE=off in settings runs without remote control" has "Started Codex session 'by-setting-local'"
+run localbox -d forced --remote; check "--remote beats CODEX_REMOTE=off" lacks "Started"
+run doctor localbox;    check "doctor passes with remote control off, even where it's refused" has "All good. Try: rc localbox <name> --codex"
+                        check "...and says it didn't check remote control" has "rc doesn't check it"
+                        check "...and exits 0" code 0
+run doctor box --codex; check "doctor shows the --no-remote way out of a refusal" has "add --no-remote"
+                        check "...and exits 1" code 1
+run doctor box --codex --no-remote; check "doctor --no-remote passes" has "All good. Try: rc box <name> --codex --no-remote"
+run box -d cl-local --no-remote; check "--no-remote without Codex is an error" has "--no-remote is for Codex"
+                        check "...and exits 1" code 1
+printf "CODEX_REMOTE=maybe\n" > "$T/config/computers/badremote"
+run badremote -d x --codex; check "a bad CODEX_REMOTE is an error" has "CODEX_REMOTE must be on or off"
 rm -f "$R/codex-rc-denied"
 run box -d cx-after --codex; check "codex: a connection after the failure counts" has "Started Codex session 'cx-after'"
 run box;                check "the list marks Codex sessions" has "Codex: in the Codex app as fakehost"
