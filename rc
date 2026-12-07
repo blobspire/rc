@@ -207,16 +207,46 @@ codex_server_up() {
 # server that's already running restarts that server, which would cut off the Codex sessions on
 # it, so that one case is left to the user.
 codex_remote() {
-  local codex=$1 out code host t=""
+  local codex=$1 out code host t="" why
   if ! codex_rc_on && codex_server_up; then echo "error codexoff"; return 1; fi
   command -v timeout >/dev/null 2>&1 && t="timeout 120"
   out=$($t "$codex" remote-control start </dev/null 2>&1); code=$?
-  host=$(printf '%s\n' "$out" | sed -n -e 's/.*available for remote control as \(.*\)\.[[:space:]]*$/\1/p' \
-    -e 's/.*Remote control is enabled on \(.*\) and still connecting.*/\1/p' | head -n 1)
+  host=$(printf '%s\n' "$out" | sed -n 's/.*available for remote control as \(.*\)\.[[:space:]]*$/\1/p' | head -n 1)
   if [ "$code" = 0 ] && [ -n "$host" ]; then echo "rchost $host"; return 0; fi
+  # "Still connecting" is also what Codex says when it gave up waiting on a server that keeps
+  # refusing it, so it counts only if Codex's log shows no failure since the last connection.
+  host=$(printf '%s\n' "$out" | sed -n 's/.*Remote control is enabled on \(.*\) and still connecting.*/\1/p' | head -n 1)
+  why=$(codex_rc_reason)
+  if [ "$code" = 0 ] && [ -n "$host" ] && [ -z "$why" ]; then echo "rchost $host"; return 0; fi
   echo "error codexrc"
-  printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | tail -n 10 | sed 's/^/pane /'
+  printf '%s\n' "$out" | grep -v '^[[:space:]]*$' | grep -v '^{"timestampMs"' | tail -n 10 | sed 's/^/pane /'
+  [ -z "$why" ] || printf 'pane %s\n' "$why"
   return 1
+}
+# Codex only says "the connection is errored"; its log says why (for example, a ChatGPT
+# workspace that doesn't allow remote control). Prints nothing if Codex has connected since.
+codex_rc_reason() {
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 - "${CODEX_HOME:-$HOME/.codex}" <<'PY' 2>/dev/null
+import glob, os, re, sqlite3, sys, time
+for db in sorted(glob.glob(os.path.join(sys.argv[1], "logs_*.sqlite")), reverse=True):
+    try:
+        row = sqlite3.connect("file:%s?mode=ro" % db, uri=True).execute(
+            "select feedback_log_body from logs where ts > ? and (feedback_log_body like ? "
+            "or feedback_log_body like ?) order by id desc limit 1",
+            (time.time() - 900, "%remote control%failed%", "%remote control%next_status=Connected%")).fetchone()
+    except Exception:
+        continue
+    if not row:
+        continue
+    body = row[0] or ""
+    if "next_status=Connected" in body:
+        break
+    m = re.search(r'"message"\s*:\s*"([^"]+)"', body) or re.search(r"(HTTP \d{3}[^,]*)", body)
+    if m:
+        print("Codex's log says: " + m.group(1))
+    break
+PY
 }
 
 case $op in
@@ -448,7 +478,7 @@ start_failed() {
     claude) die "Claude Code isn't installed on $C, or rc can't find it. Install it there: curl -fsSL https://claude.ai/install.sh | bash" ;;
     codex) die "Codex isn't installed on $C, or rc can't find it. Install it there: npm install -g @openai/codex (then sign in once: ssh -t $SSH_HOST codex)" ;;
     codexoff) die "$(codex_off_msg)" ;;
-    codexrc) printf '%s' "$2" >&2; die "couldn't turn on Codex remote control on $C ('codex remote-control start' failed; its output is above). Run 'rc doctor $C --codex'." ;;
+    codexrc) printf '%s' "$2" >&2; die "Codex remote control on $C isn't connecting, so the Codex app can't reach a session there ('codex remote-control start' output above). Nothing was started." ;;
     nodir\ *) die "the folder ${1#nodir } doesn't exist on $C. Create it, or change DIR in $CFILE (quote a leading ~ so it means $C's home: DIR='~/code')." ;;
     *) die "couldn't start the session on $C: $1" ;;
   esac
@@ -641,7 +671,7 @@ EOF
       case $err in
         tmux|claude|codex) bad "a required program is missing on $C ($err)" ;;
         codexoff) bad "$(codex_off_msg)" ;;
-        codexrc) bad "couldn't turn on Codex remote control ('codex remote-control start' failed):"
+        codexrc) bad "Codex remote control isn't connecting ('codex remote-control start' output):"
            printf '%s\n' "$screen" ;;
         nodir\ *) bad "the folder ${err#nodir } doesn't exist on $C. Create it, or change DIR in $CFILE." ;;
         ?*) bad "couldn't start a session: $err" ;;
