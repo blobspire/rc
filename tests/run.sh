@@ -14,9 +14,10 @@ export RC_TEST_REMOTE_HOME=$T/remote RC_TEST_TMUX=$T/tmux RC_TEST_DOWN=$T/down R
 mkdir -p "$RC_TEST_REMOTE_HOME/.local/bin" "$RC_TEST_TMUX" "$RC_TEST_DOWN" "$T/bin" "$T/home"
 cp "$ROOT/tests/fake-ssh" "$T/bin/ssh"
 cp "$ROOT/tests/fake-claude" "$RC_TEST_REMOTE_HOME/.local/bin/claude"
-chmod +x "$T/bin/ssh" "$RC_TEST_REMOTE_HOME/.local/bin/claude"
+cp "$ROOT/tests/fake-codex" "$RC_TEST_REMOTE_HOME/.local/bin/codex"
+chmod +x "$T/bin/ssh" "$RC_TEST_REMOTE_HOME/.local/bin/claude" "$RC_TEST_REMOTE_HOME/.local/bin/codex"
 export PATH="$T/bin:$PATH" HOME=$T/home RC_CONFIG_DIR=$T/config RC_WAIT=8
-unset RC_DIR RC_ARGS XDG_CONFIG_HOME TMUX
+unset RC_DIR RC_ARGS XDG_CONFIG_HOME TMUX CODEX_HOME
 cleanup() { TMUX_TMPDIR=$RC_TEST_TMUX tmux kill-server >/dev/null 2>&1; rm -rf "$T"; }
 trap cleanup EXIT
 
@@ -151,6 +152,52 @@ run deadbox;            check "unreachable without a hook explains NET" has "set
                         check "...and exits 1" code 1
 printf 'SSH_HOST=box\n' > "$T/config/computers/alias"
 run alias -d via-alias; check "SSH_HOST is used" has "Started 'via-alias' on alias"
+
+# --- codex ----------------------------------------------------------------------------------
+CXD=$R/.codex/app-server-daemon
+mkdir -p "$CXD"; sleep 600 & SERVER=$!
+printf '{"pid":%s,"processStartTime":"x"}' "$SERVER" > "$CXD/daemon.pid"
+run box -d cx-busy --codex
+check "codex: a running server with remote control off isn't restarted" has "cuts off any Codex sessions"
+check "...and exits 1" code 1
+check "...and no session starts" eval '! alive cx-busy'
+check "...and remote control isn't turned on" test ! -e "$R/codex-rc-calls"
+run doctor box --codex; check "doctor --codex reports remote control off" has "ssh box codex remote-control start"
+kill "$SERVER" 2>/dev/null; wait "$SERVER" 2>/dev/null
+run box -d cx --codex;  check "codex: starts" has "Started Codex session 'cx' on box"
+                        check "...turns remote control on" has "open fakehost in the Codex app"
+                        check "...runs codex in the start folder" test "$(cat "$R/cwd-cx")" = "$R/rc"
+                        check "...with automatic approvals and no update prompt" args_are cx -c check_for_update_on_startup=false --approve-for-me
+                        check "...and exits 0" code 0
+                        check "...and prints how to attach" has "Attach: rc box cx"
+run box -d cx2 --codex; check "codex: remote control already on is fine" has "Started Codex session 'cx2'"
+run box -d cx-p --codex -p "$P"
+check "codex: the prompt arrives intact" args_are cx-p -c check_for_update_on_startup=false --approve-for-me -- "$P"
+run box api cxdocs --codex -p "Write docs"
+check "codex: projects work" test "$(cat "$R/cwd-cxdocs")" = "$R/rc/api"
+RC_ARGS="--yolo" run box -d cx-yolo --codex
+check "codex: a permission flag in RC_ARGS replaces --approve-for-me" args_are cx-yolo -c check_for_update_on_startup=false --yolo
+touch "$R/codex-old"
+run box -d cx-old --codex; check "codex: an older Codex runs without --approve-for-me" args_are cx-old -c check_for_update_on_startup=false
+                        check "...and says so" has "doesn't have --approve-for-me"
+rm -f "$R/codex-old"
+run box -d cx-trust --codex; check "codex: the trust question is detected" has "waiting for you to trust"
+                        check "...as Codex's question" has "Codex asks once per folder"
+                        check "...and exits 2" code 2
+run box -d cx-crash --codex; check "codex exiting is reported" has "codex exited right after starting"
+touch "$R/codex-rc-broken"
+run box -d cx-norc --codex; check "codex: a remote-control failure shows its output" has "not signed in to ChatGPT"
+                        check "...and exits 1" code 1
+rm -f "$R/codex-rc-broken"
+run box;                check "the list marks Codex sessions" has "Codex: in the Codex app as fakehost"
+run box -k cx;          check "codex sessions stop the same way" has "Stopped 'cx'"
+printf "AGENT=codex\n" > "$T/config/computers/cxbox"
+run cxbox -d by-setting; check "AGENT=codex in settings picks Codex" args_are by-setting -c check_for_update_on_startup=false --approve-for-me
+run cxbox -d by-flag --claude; check "--claude beats the setting" args_are by-flag --remote-control by-flag --permission-mode auto
+printf "AGENT=gpt\n" > "$T/config/computers/badagent"
+run badagent -d x;      check "a bad AGENT is an error" has "AGENT must be claude or codex"
+run doctor box --codex; check "doctor --codex passes" has "All good. Try: rc box <name> --codex"
+                        check "...and names the computer in the Codex app" has "'fakehost'"
 
 # --- rc ls and doctor ---------------------------------------------------------------------
 run ls;                 check "rc ls lists every computer" has "vpnbox:"

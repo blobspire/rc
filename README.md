@@ -25,6 +25,7 @@ claude.ai and in the Claude app, so you can check on it and steer it from anywhe
   starts session `fix-tests` in `~/code/api`.
 - **Agents can use it too.** The included Claude Code skill lets Claude start sessions on your
   other computers: "start an agent on devbox to profile the import job".
+- **Claude Code or Codex.** Add `--codex` to run Codex instead, and drive it from the Codex app.
 - **Catches the usual snags.** It prints the control URL, and it tells you when a session is
   stuck on Claude Code's "trust this folder" question, isn't logged in, or can't use Remote
   Control. `rc doctor` checks a computer end to end.
@@ -70,11 +71,12 @@ profile and open a new terminal (or run `~/.local/bin/rc` until you do). To upda
 | `rc devbox -p "<task>"` | Start a session with a first prompt; it's named after the task |
 | `rc devbox work -p "<task>" -C '~/code/api'` | Same, with a name and a starting folder |
 | `rc devbox api fix tests` | Start session `fix-tests` in the project folder `api` inside `DIR` (see below) |
+| `rc devbox work --codex` | Start a Codex session instead of Claude Code (see [Codex](#codex)) |
 | `rc devbox` | List sessions on devbox, with their control URLs |
 | `rc devbox -s work` | Show the end of `work`'s screen, to see what Claude last said |
 | `rc devbox -k work` | Stop session `work` |
 | `rc ls` | List sessions on every computer you've used |
-| `rc doctor devbox` | Check devbox end to end and explain how to fix problems |
+| `rc doctor devbox` | Check devbox end to end and explain how to fix problems (`--codex` checks Codex) |
 
 `-p -` reads the prompt from stdin. Inside an attached session, detach with `Ctrl-b d`; the
 session keeps running. When `claude` exits, the tmux session stays open so you can read what it
@@ -95,6 +97,30 @@ of the session name, so `rc devbox -k fix-tests` stops it. `-C` turns the lookup
 Code's answer to the trust question for `DIR` covers the projects inside it, so a new repo there
 works right away.
 
+### Codex
+
+`--codex` works with every way of starting a session: `rc devbox work --codex`,
+`rc devbox api -p "<task>" --codex`, and so on. `--claude` is the default; set `AGENT='codex'` in a
+computer's settings to make Codex its default, and `--claude` still picks Claude Code for one run.
+Listing, `-s`, `-k`, attaching, and projects work the same for both.
+
+Codex's remote control works per computer, not per session: `codex remote-control start` makes
+the computer show up in the Codex app (or ChatGPT's Codex tab), and its Codex sessions appear in
+the app's list there. So instead of a control URL, rc prints the name the computer has in the app.
+Pair each computer with the app once (in the Codex app, Settings > Connections;
+`ssh devbox codex remote-control pair` prints a manual pairing code).
+
+rc turns Codex remote control on with the first Codex session. One exception: if Codex's
+background server is already running on that computer with remote control off, turning it on
+restarts the server and cuts off the Codex sessions on it, so rc stops and asks you to run
+`ssh devbox codex remote-control start` yourself when that's OK.
+
+Codex sessions start with `--approve-for-me`, Codex's automatic approval review (rc's version of
+auto mode); change it with `CODEX_ARGS`. They also skip Codex's update question at startup, which
+would otherwise stall a session nobody is watching. Requirements: Codex with `remote-control`
+(`codex update` if `rc doctor devbox --codex` says it's missing), signed in with ChatGPT
+(`ssh -t devbox codex` once).
+
 ## Settings
 
 Everything is optional. `rc <computer>` works for any name in your `~/.ssh/config`. A computer
@@ -105,11 +131,13 @@ commented out:
 SSH_HOST='devbox.example.com'      # what to pass to ssh, if different from the name you type
 DIR='~/code'                       # folder sessions start in; its subfolders are projects (quote ~)
 NET="$RC_HOME/examples/network/tailscale-up.sh"   # runs only when the computer can't be reached
+AGENT='claude'                     # claude or codex: which one sessions run (--codex/--claude override)
 CLAUDE_ARGS='--permission-mode auto'               # flags for claude
+CODEX_ARGS='--approve-for-me'                      # flags for codex
 ```
 
 The same keys in `~/.config/rc/config` apply to every computer. For one run, `RC_DIR` sets the
-folder and `RC_ARGS` adds flags, for example `RC_ARGS="--model opus --effort high" rc devbox work`.
+folder and `RC_ARGS` adds flags for whichever agent runs, for example `RC_ARGS="--model opus --effort high" rc devbox work`.
 
 Without a `DIR`, sessions start in `~/rc` on that computer, which rc creates. Pick the folder
 that holds your projects if you have one. Claude Code asks once per folder whether you trust it, and never

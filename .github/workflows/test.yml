@@ -21,7 +21,7 @@ jobs:
         run: brew install tmux
       - name: shellcheck
         if: runner.os == 'Linux'
-        run: shellcheck rc install.sh examples/network/*.sh tests/run.sh tests/fake-ssh tests/fake-claude
+        run: shellcheck rc install.sh examples/network/*.sh tests/run.sh tests/fake-ssh tests/fake-claude tests/fake-codex
       - name: Tests (Linux bash)
         if: runner.os == 'Linux'
         run: tests/run.sh

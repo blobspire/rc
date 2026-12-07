@@ -27,6 +27,13 @@ rc ls                              # sessions on every computer the user has set
 rc doctor <computer>               # end-to-end check that explains how to fix problems
 ```
 
+Add `--codex` to any start command to run Codex instead of Claude Code, when the user asks for
+Codex (`rc devbox -p "<task>" --codex`; `rc doctor devbox --codex` checks Codex). A Codex
+session has no control URL: rc prints the name the computer has in the Codex app, and the
+session is in the app's list there. Give the user that line. If rc says Codex remote control is
+off and turning it on would restart Codex's background server, don't run that command yourself;
+tell the user, because the restart cuts off Codex sessions running there.
+
 If `rc --version` doesn't print an rc version (rc was just installed, or another program is
 called `rc`), use `~/.local/bin/rc` instead.
 

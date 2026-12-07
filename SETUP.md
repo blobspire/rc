@@ -132,8 +132,20 @@ The settings file `~/.config/rc/computers/<computer>` also takes:
 ```bash
 SSH_HOST='...'        # only if the ssh name differs from the name the user types
 NET="..."             # only for step 6
+AGENT='codex'         # only if the user wants Codex by default on this computer
 CLAUDE_ARGS='...'     # flags for claude; rc's default is --permission-mode auto
+CODEX_ARGS='...'      # flags for codex; rc's default is --approve-for-me
 ```
+
+### Codex (only if the user wants Codex sessions)
+
+Run `rc doctor <computer> --codex`. It checks that Codex is installed and has remote control,
+then starts a test session. If it says Codex remote control is off and turning it on restarts
+Codex's background server, ask the user before running `ssh <computer> codex remote-control
+start`: the restart cuts off Codex sessions running there. If Codex isn't signed in, the user
+runs `ssh -t <computer> codex` and signs in with ChatGPT. To see sessions in the Codex app, the
+user pairs the computer once in the app (Settings > Connections);
+`ssh <computer> codex remote-control pair` prints a manual pairing code.
 
 ## 6. Networks (only if SSH works on some networks but not others)
 
@@ -160,4 +172,5 @@ haven't opened a new terminal since fixing PATH:
   `rc <computer> api fix-tests`).
 - `rc ls` lists sessions everywhere, and sessions appear at https://claude.ai/code and in the
   Claude app.
+- Adding `--codex` runs Codex instead; its sessions appear in the Codex app.
 - They can ask Claude Code to start agents on that computer; rc's skill handles it.
