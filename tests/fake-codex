@@ -10,6 +10,29 @@ case ${1:-} in
   remote-control)
     [ "${2:-}" = --help ] && exit 0
     if [ -f "$HOME/codex-rc-broken" ]; then echo "Error: not signed in to ChatGPT"; exit 1; fi
+    if [ -f "$HOME/codex-rc-denied" ]; then
+      # What a refusing ChatGPT workspace looks like: "still connecting", and the reason in the log.
+      python3 - "${CODEX_HOME:-$HOME/.codex}/logs_2.sqlite" <<'PY'
+import sqlite3, sys, time
+c = sqlite3.connect(sys.argv[1])
+c.execute("create table if not exists logs (id integer primary key, ts integer, feedback_log_body text)")
+c.execute("insert into logs (ts, feedback_log_body) values (?, ?)", (int(time.time()),
+  'failed to connect to app-server remote control websocket error=remote control server enrollment failed: '
+  'HTTP 403 Forbidden, body: {"detail":{"message":"Unauthorized: Contact your ChatGPT workspace administrator for access."}}'))
+c.commit()
+PY
+      echo "Remote control is enabled on fakehost and still connecting."
+      exit 0
+    fi
+    if [ -f "${CODEX_HOME:-$HOME/.codex}/logs_2.sqlite" ]; then
+      python3 - "${CODEX_HOME:-$HOME/.codex}/logs_2.sqlite" <<'PY'
+import sqlite3, sys, time
+c = sqlite3.connect(sys.argv[1])
+c.execute("insert into logs (ts, feedback_log_body) values (?, ?)", (int(time.time()),
+  "remote control websocket status changed previous_status=Connecting next_status=Connected"))
+c.commit()
+PY
+    fi
     mkdir -p "$D" && echo '{"remoteControlEnabled":true}' > "$D/settings.json"
     echo "$*" >> "$HOME/codex-rc-calls"
     echo "Starting app-server daemon with remote control enabled..."

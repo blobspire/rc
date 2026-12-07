@@ -196,6 +196,10 @@ settings that turn Remote Control off, then starts and stops a test session.
   and log in.
 - **"Remote Control isn't available".** rc shows the session's screen. Match the message to the
   [Remote Control troubleshooting guide](https://code.claude.com/docs/en/remote-control#troubleshooting).
+- **"Codex remote control ... isn't connecting".** rc shows the reason from Codex's log. "Contact
+  your ChatGPT workspace administrator" means the ChatGPT workspace Codex is signed into doesn't
+  allow remote control: ask its admin, or sign Codex into a workspace that does (`codex logout`,
+  then `ssh -t <computer> codex`).
 - **Sessions on a Mac go offline.** The Mac is probably asleep; `rc doctor` warns about this.
 - **`rc` runs something else.** Another program called `rc` is earlier on your PATH;
   `install.sh` warns about this.

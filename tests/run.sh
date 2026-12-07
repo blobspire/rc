@@ -189,6 +189,12 @@ touch "$R/codex-rc-broken"
 run box -d cx-norc --codex; check "codex: a remote-control failure shows its output" has "not signed in to ChatGPT"
                         check "...and exits 1" code 1
 rm -f "$R/codex-rc-broken"
+touch "$R/codex-rc-denied"
+run box -d cx-denied --codex; check "codex: a refused connection isn't reported as working" lacks "Started"
+                        check "...and shows the reason from Codex's log" has "workspace administrator"
+                        check "...and exits 1" code 1
+rm -f "$R/codex-rc-denied"
+run box -d cx-after --codex; check "codex: a connection after the failure counts" has "Started Codex session 'cx-after'"
 run box;                check "the list marks Codex sessions" has "Codex: in the Codex app as fakehost"
 run box -k cx;          check "codex sessions stop the same way" has "Stopped 'cx'"
 printf "AGENT=codex\n" > "$T/config/computers/cxbox"
