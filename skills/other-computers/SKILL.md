@@ -32,7 +32,10 @@ Codex (`rc devbox -p "<task>" --codex`; `rc doctor devbox --codex` checks Codex)
 session has no control URL: rc prints the name the computer has in the Codex app, and the
 session is in the app's list there. Give the user that line. If rc says Codex remote control is
 off and turning it on would restart Codex's background server, don't run that command yourself;
-tell the user, because the restart cuts off Codex sessions running there.
+tell the user, because the restart cuts off Codex sessions running there. `--no-remote` (or
+`CODEX_REMOTE='off'` in the computer's settings) runs Codex without remote control, for an account
+that doesn't allow it: the Codex app can't see the session, so give the user the attach command
+rc prints instead.
 
 If `rc --version` doesn't print an rc version (rc was just installed, or another program is
 called `rc`), use `~/.local/bin/rc` instead.

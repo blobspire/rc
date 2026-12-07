@@ -121,6 +121,12 @@ would otherwise stall a session nobody is watching. Requirements: Codex with `re
 (`codex update` if `rc doctor devbox --codex` says it's missing), signed in with ChatGPT
 (`ssh -t devbox codex` once).
 
+**Without remote control.** `--no-remote` (or `CODEX_REMOTE='off'` in a computer's settings) runs
+Codex in tmux without turning remote control on: the Codex app can't see the session, but it keeps
+running when you disconnect, and `rc devbox <name>` attaches to it. Use it when your ChatGPT
+account doesn't allow remote control. These sessions also stay off Codex's background server, so
+restarting or updating that server doesn't cut them off. `--remote` overrides the setting for one run.
+
 ## Settings
 
 Everything is optional. `rc <computer>` works for any name in your `~/.ssh/config`. A computer
@@ -134,6 +140,7 @@ NET="$RC_HOME/examples/network/tailscale-up.sh"   # runs only when the computer 
 AGENT='claude'                     # claude or codex: which one sessions run (--codex/--claude override)
 CLAUDE_ARGS='--permission-mode auto'               # flags for claude
 CODEX_ARGS='--approve-for-me'                      # flags for codex
+CODEX_REMOTE='on'                  # off: Codex runs without remote control (see Codex above)
 ```
 
 The same keys in `~/.config/rc/config` apply to every computer. For one run, `RC_DIR` sets the
@@ -199,7 +206,9 @@ settings that turn Remote Control off, then starts and stops a test session.
 - **"Codex remote control ... isn't connecting".** rc shows the reason from Codex's log. "Contact
   your ChatGPT workspace administrator" means the ChatGPT workspace Codex is signed into doesn't
   allow remote control: ask its admin, or sign Codex into a workspace that does (`codex logout`,
-  then `ssh -t <computer> codex`).
+  then `ssh -t <computer> codex`). Until then, `--no-remote` runs Codex there without remote
+  control. Codex's background server keeps retrying the refused connection every few seconds;
+  `ssh <computer> codex remote-control stop` stops it (and any Codex sessions running on it).
 - **Sessions on a Mac go offline.** The Mac is probably asleep; `rc doctor` warns about this.
 - **`rc` runs something else.** Another program called `rc` is earlier on your PATH;
   `install.sh` warns about this.
