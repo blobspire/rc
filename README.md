@@ -108,18 +108,24 @@ Codex's remote control works per computer, not per session: `codex remote-contro
 the computer show up in the Codex app (or ChatGPT's Codex tab), and its Codex sessions appear in
 the app's list there. So instead of a control URL, rc prints the name the computer has in the app.
 Pair each computer with the app once (in the Codex app, Settings > Connections;
-`ssh devbox codex remote-control pair` prints a manual pairing code).
+`ssh devbox '~/.local/bin/codex remote-control pair'` prints a manual pairing code; rc prints the
+command with the path Codex has on that computer).
 
 rc turns Codex remote control on with the first Codex session. One exception: if Codex's
 background server is already running on that computer with remote control off, turning it on
 restarts the server and cuts off the Codex sessions on it, so rc stops and asks you to run
-`ssh devbox codex remote-control start` yourself when that's OK.
+`codex remote-control start` there yourself when that's OK (rc prints the exact command).
 
 Codex sessions start with `--approve-for-me`, Codex's automatic approval review (rc's version of
 auto mode); change it with `CODEX_ARGS`. They also skip Codex's update question at startup, which
 would otherwise stall a session nobody is watching. Requirements: Codex with `remote-control`
 (`codex update` if `rc doctor devbox --codex` says it's missing), signed in with ChatGPT
-(`ssh -t devbox codex` once).
+(run `codex` there once in a terminal).
+
+A command run over ssh often doesn't find Codex or Claude Code (`ssh devbox codex`: "command not
+found"), because it doesn't get `~/.local/bin` or npm's folder on its PATH. Use the full path, in
+single quotes so `~` means that computer's home: `ssh -t devbox '~/.local/bin/codex login --device-auth'`.
+The commands rc prints already do this.
 
 **Without remote control.** `--no-remote` (or `CODEX_REMOTE='off'` in a computer's settings) runs
 Codex in tmux without turning remote control on: the Codex app can't see the session, but it keeps
@@ -199,18 +205,18 @@ settings that turn Remote Control off, then starts and stops a test session.
 - **"waiting for you to trust" the folder.** Run the attach command rc printed in a terminal,
   choose "Yes, I trust this folder", and detach with `Ctrl-b d`. Claude Code remembers the
   answer for that folder and the folders inside it.
-- **"needs first-time setup".** Run `ssh -t <computer> claude` once in a terminal, pick a theme,
-  and log in.
+- **"needs first-time setup".** Run the command rc prints (Claude Code on that computer, over
+  `ssh -t`) once in a terminal, pick a theme, and log in.
 - **"Remote Control isn't available".** rc shows the session's screen. Match the message to the
   [Remote Control troubleshooting guide](https://code.claude.com/docs/en/remote-control#troubleshooting).
 - **"Codex remote control ... isn't connecting".** rc shows the reason from Codex's log. "Contact
   your ChatGPT workspace administrator" means the ChatGPT workspace Codex is signed into doesn't
   allow remote control: ask its admin, or sign Codex into a workspace that does (`codex logout`,
-  then `ssh -t <computer> codex`). "Multi-factor authentication required" means Codex signed in
+  then sign in again with the command rc prints). "Multi-factor authentication required" means Codex signed in
   without MFA (an emailed code doesn't count): turn on MFA for your ChatGPT account, then sign in
-  again with `ssh -t <computer> codex login --device-auth`. Until then, `--no-remote` runs Codex there without remote
+  again with the command rc prints (`codex login --device-auth` on that computer). Until then, `--no-remote` runs Codex there without remote
   control. Codex's background server keeps retrying the refused connection every few seconds;
-  `ssh <computer> codex remote-control stop` stops it (and any Codex sessions running on it).
+  `codex remote-control stop` there stops it (and any Codex sessions running on it).
 - **Sessions on a Mac go offline.** The Mac is probably asleep; `rc doctor` warns about this.
 - **`rc` runs something else.** Another program called `rc` is earlier on your PATH;
   `install.sh` warns about this.
