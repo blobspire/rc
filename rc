@@ -257,7 +257,8 @@ for db in sorted(glob.glob(os.path.join(sys.argv[1], "logs_*.sqlite")), reverse=
     body = row[0] or ""
     if "next_status=Connected" in body:
         break
-    m = re.search(r'"message"\s*:\s*"([^"]+)"', body) or re.search(r"(HTTP \d{3}[^,]*)", body)
+    m = (re.search(r'"message"\s*:\s*"([^"]+)"', body) or re.search(r'"detail"\s*:\s*"([^"]+)"', body)
+         or re.search(r"(HTTP \d{3}[^,]*)", body))
     if m:
         print("Codex's log says: " + m.group(1))
     break
@@ -499,6 +500,16 @@ kill_session() {
   echo "Stopped '$1' on $C."
 }
 
+# What to do about the reasons ChatGPT gives for refusing remote control ($1: rc's report).
+codex_refusal_hint() {
+  case $1 in
+    *"Multi-factor authentication required"*)
+      printf '%s ' "ChatGPT wants a sign-in with multi-factor authentication, and Codex on $C signed in without it (an emailed code doesn't count). Turn on MFA for your ChatGPT account if it's off, then sign Codex in again there: ssh -t $SSH_HOST codex login --device-auth." ;;
+    *"workspace administrator"*)
+      printf '%s ' "The ChatGPT account Codex is signed into on $C isn't allowed to use remote control; every computer signed into it gets the same answer. Ask its workspace admin to turn Remote Control on, or sign Codex in with an account that has it (ssh -t $SSH_HOST codex login --device-auth)." ;;
+  esac
+}
+
 codex_local_hint() {
   printf '%s' "To run Codex there without remote control (attach with rc to use it; it keeps running when you disconnect), add --no-remote, or set CODEX_REMOTE='off' in $CFILE."
 }
@@ -513,7 +524,7 @@ start_failed() {
     claude) die "Claude Code isn't installed on $C, or rc can't find it. Install it there: curl -fsSL https://claude.ai/install.sh | bash" ;;
     codex) die "Codex isn't installed on $C, or rc can't find it. Install it there: npm install -g @openai/codex (then sign in once: ssh -t $SSH_HOST codex)" ;;
     codexoff) die "$(codex_off_msg)" ;;
-    codexrc) printf '%s' "$2" >&2; die "Codex remote control on $C isn't connecting, so the Codex app can't reach a session there ('codex remote-control start' output above). Nothing was started. $(codex_local_hint)" ;;
+    codexrc) printf '%s' "$2" >&2; die "Codex remote control on $C isn't connecting, so the Codex app can't reach a session there ('codex remote-control start' output above). Nothing was started. $(codex_refusal_hint "$2")$(codex_local_hint)" ;;
     nodir\ *) die "the folder ${1#nodir } doesn't exist on $C. Create it, or change DIR in $CFILE (quote a leading ~ so it means $C's home: DIR='~/code')." ;;
     *) die "couldn't start the session on $C: $1" ;;
   esac
@@ -720,7 +731,7 @@ EOF
         codexoff) bad "$(codex_off_msg)" ;;
         codexrc) bad "Codex remote control isn't connecting ('codex remote-control start' output):"
            printf '%s\n' "$screen"
-           echo "        $(codex_local_hint)" ;;
+           echo "        $(codex_refusal_hint "$screen")$(codex_local_hint)" ;;
         nodir\ *) bad "the folder ${err#nodir } doesn't exist on $C. Create it, or change DIR in $CFILE." ;;
         ?*) bad "couldn't start a session: $err" ;;
         *) bad "the test session didn't come up (${warning:-timed out}). Its screen:"
