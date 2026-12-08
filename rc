@@ -332,6 +332,10 @@ start)
     [ $rcok = 0 ] || return 0
     rchost=${rcout#rchost }
     marker="codex as $rchost"
+    # The Codex app sees only sessions on that background server, and a plain `codex` runs a
+    # server of its own, so the session connects to the background server's socket.
+    if "$bin" --help 2>/dev/null | grep -q -- '--remote <ADDR>'; then args="--remote unix:// $args"
+    else echo "error codexnoremote"; return 0; fi
   fi
   if [ "$agent" = codex ]; then
     # Unattended sessions can't answer the update prompt, and --approve-for-me is newer than
@@ -410,8 +414,8 @@ doctor)
       if [ "$rcmode" = off ]; then echo "ok remote control is off for this computer in rc's settings, so rc doesn't check it"
       elif ! $t "$codex" remote-control --help </dev/null >/dev/null 2>&1; then
         echo "fail Codex ${v:-?} has no remote control. Update it: codex update"
-      elif [ "$($t "$codex" features list </dev/null 2>/dev/null | awk '$1 == "daemon_auto_start" { print $NF }')" != true ]; then
-        echo "fail Codex ${v:-?} doesn't run sessions on its background server, so the Codex app can't reach them. Update it: codex update"
+      elif ! $t "$codex" --help </dev/null 2>/dev/null | grep -q -- '--remote <ADDR>'; then
+        echo "fail Codex ${v:-?} can't start sessions on its background server (no --remote), so the Codex app can't see them. Update it: codex update"
       elif codex_rc_on; then echo "ok Codex remote control is on"
       elif codex_server_up; then echo "fail codexoff"
       else echo "ok Codex remote control is off; rc turns it on when it starts the first session"; fi
@@ -538,6 +542,7 @@ start_failed() {
     claude) die "Claude Code isn't installed on $C, or rc can't find it. Install it there: curl -fsSL https://claude.ai/install.sh | bash" ;;
     codex) die "Codex isn't installed on $C, or rc can't find it. Install it there: npm install -g @openai/codex (then sign in once: $(agent_ssh -t))" ;;
     codexoff) die "$(codex_off_msg)" ;;
+    codexnoremote) die "Codex on $C can't start sessions on its background server (it has no --remote), so the Codex app couldn't see them. Nothing was started. Update it: $(agent_ssh update) (or add --no-remote to run it without the app)" ;;
     codexrc) printf '%s' "$2" >&2; die "Codex remote control on $C isn't connecting, so the Codex app can't reach a session there ('codex remote-control start' output above). Nothing was started. $(codex_refusal_hint "$2")$(codex_local_hint)" ;;
     nodir\ *) die "the folder ${1#nodir } doesn't exist on $C. Create it, or change DIR in $CFILE (quote a leading ~ so it means $C's home: DIR='~/code')." ;;
     *) die "couldn't start the session on $C: $1" ;;
@@ -745,6 +750,7 @@ EOF
       case $err in
         tmux|claude|codex) bad "a required program is missing on $C ($err)" ;;
         codexoff) bad "$(codex_off_msg)" ;;
+        codexnoremote) bad "Codex on $C can't start sessions on its background server (no --remote). Update it: $(agent_ssh update)" ;;
         codexrc) bad "Codex remote control isn't connecting ('codex remote-control start' output):"
            printf '%s\n' "$screen"
            echo "        $(codex_refusal_hint "$screen")$(codex_local_hint)" ;;

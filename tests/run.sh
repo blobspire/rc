@@ -167,18 +167,18 @@ kill "$SERVER" 2>/dev/null; wait "$SERVER" 2>/dev/null
 run box -d cx --codex;  check "codex: starts" has "Started Codex session 'cx' on box"
                         check "...turns remote control on" has "open fakehost in the Codex app"
                         check "...runs codex in the start folder" test "$(cat "$R/cwd-cx")" = "$R/rc"
-                        check "...with automatic approvals and no update prompt" args_are cx -c check_for_update_on_startup=false --approve-for-me
+                        check "...on Codex's background server, with automatic approvals and no update prompt" args_are cx -c check_for_update_on_startup=false --remote unix:// --approve-for-me
                         check "...and exits 0" code 0
                         check "...and prints how to attach" has "Attach: rc box cx"
 run box -d cx2 --codex; check "codex: remote control already on is fine" has "Started Codex session 'cx2'"
 run box -d cx-p --codex -p "$P"
-check "codex: the prompt arrives intact" args_are cx-p -c check_for_update_on_startup=false --approve-for-me -- "$P"
+check "codex: the prompt arrives intact" args_are cx-p -c check_for_update_on_startup=false --remote unix:// --approve-for-me -- "$P"
 run box api cxdocs --codex -p "Write docs"
 check "codex: projects work" test "$(cat "$R/cwd-cxdocs")" = "$R/rc/api"
 RC_ARGS="--yolo" run box -d cx-yolo --codex
-check "codex: a permission flag in RC_ARGS replaces --approve-for-me" args_are cx-yolo -c check_for_update_on_startup=false --yolo
+check "codex: a permission flag in RC_ARGS replaces --approve-for-me" args_are cx-yolo -c check_for_update_on_startup=false --remote unix:// --yolo
 touch "$R/codex-old"
-run box -d cx-old --codex; check "codex: an older Codex runs without --approve-for-me" args_are cx-old -c check_for_update_on_startup=false
+run box -d cx-old --codex; check "codex: an older Codex runs without --approve-for-me" args_are cx-old -c check_for_update_on_startup=false --remote unix://
                         check "...and says so" has "doesn't have --approve-for-me"
 rm -f "$R/codex-old"
 run box -d cx-trust --codex; check "codex: the trust question is detected" has "waiting for you to trust"
@@ -186,6 +186,11 @@ run box -d cx-trust --codex; check "codex: the trust question is detected" has "
                         check "...and exits 2" code 2
 run box -d cx-flash --codex; check "codex: the banner before the trust question isn't taken as ready" has "waiting for you to trust"
                         check "...and exits 2" code 2
+touch "$R/codex-noremote"
+run box -d cx-norem --codex; check "codex without --remote is refused (the app couldn't see the session)" has "can't start sessions on its background server"
+                        check "...and nothing starts" lacks "Started"
+run doctor box --codex; check "doctor reports a Codex without --remote" has "no --remote"
+rm -f "$R/codex-noremote"
 run box -d cx-crash --codex; check "codex exiting is reported" has "codex exited right after starting"
 touch "$R/codex-rc-broken"
 run box -d cx-norc --codex; check "codex: a remote-control failure shows its output" has "not signed in to ChatGPT"
@@ -229,7 +234,7 @@ run box -d cx-after --codex; check "codex: a connection after the failure counts
 run box;                check "the list marks Codex sessions" has "Codex: in the Codex app as fakehost"
 run box -k cx;          check "codex sessions stop the same way" has "Stopped 'cx'"
 printf "AGENT=codex\n" > "$T/config/computers/cxbox"
-run cxbox -d by-setting; check "AGENT=codex in settings picks Codex" args_are by-setting -c check_for_update_on_startup=false --approve-for-me
+run cxbox -d by-setting; check "AGENT=codex in settings picks Codex" args_are by-setting -c check_for_update_on_startup=false --remote unix:// --approve-for-me
 run cxbox -d by-flag --claude; check "--claude beats the setting" args_are by-flag --remote-control by-flag --permission-mode auto
 printf "AGENT=gpt\n" > "$T/config/computers/badagent"
 run badagent -d x;      check "a bad AGENT is an error" has "AGENT must be claude or codex"
