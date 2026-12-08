@@ -718,7 +718,7 @@ EOF
   fi
   case $warning in
     trust)
-      bad "Claude Code is asking whether to trust $dir on $C (it asks once per folder)."
+      bad "$AGENT_NAME is asking whether to trust $dir on $C (it asks once per folder)."
       echo "        Fix: run \"rc $C setup -C '$dir'$flag\" in a terminal, answer yes (trust the folder), then"
       echo "        detach with Ctrl-b d (the session keeps running) or keep working in it."
       if [ -n "$trusted" ]; then

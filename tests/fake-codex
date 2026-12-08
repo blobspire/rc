@@ -45,6 +45,7 @@ esac
 name=$(tmux display-message -p '#S' 2>/dev/null)
 for a in "$@"; do printf '%s\0' "$a"; done > "$HOME/args-$name"
 pwd > "$HOME/cwd-$name"
+if [ -f "$HOME/untrusted-dirs" ] && grep -qxF "$PWD" "$HOME/untrusted-dirs"; then name=trust-$name; fi
 case $name in
   *trust*)
     echo "  Folder access"

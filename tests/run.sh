@@ -233,6 +233,9 @@ run cxbox -d by-setting; check "AGENT=codex in settings picks Codex" args_are by
 run cxbox -d by-flag --claude; check "--claude beats the setting" args_are by-flag --remote-control by-flag --permission-mode auto
 printf "AGENT=gpt\n" > "$T/config/computers/badagent"
 run badagent -d x;      check "a bad AGENT is an error" has "AGENT must be claude or codex"
+echo "$R/rc" > "$R/untrusted-dirs"
+run doctor box --codex; check "doctor --codex names Codex as the one asking about trust" has "Codex is asking whether to trust"
+rm -f "$R/untrusted-dirs"
 run doctor box --codex; check "doctor --codex passes" has "All good. Try: rc box <name> --codex"
                         check "...and names the computer in the Codex app" has "'fakehost'"
 
