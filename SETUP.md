@@ -107,7 +107,7 @@ a short test session; it appears briefly in the user's claude.ai session list.
 - **Claude Code isn't installed, or is too old.** Ask, then install it:
   `ssh <computer> 'curl -fsSL https://claude.ai/install.sh | bash'`. To update an old one:
   `ssh <computer> claude update`.
-- **Claude Code hasn't been set up yet.** The user runs `ssh -t <computer> claude` in a terminal,
+- **Claude Code hasn't been set up yet.** The user runs the command rc printed (`ssh -t <computer> '<path to claude>'`) in a terminal,
   picks a theme, logs in with their claude.ai account (Pro, Max, Team, or Enterprise), then
   types `/exit`.
 - **Asking whether to trust the folder.** If the user would rather use a folder that's already
@@ -142,11 +142,12 @@ CODEX_REMOTE='off'    # only if the user's ChatGPT account can't use Codex remot
 
 Run `rc doctor <computer> --codex`. It checks that Codex is installed and has remote control,
 then starts a test session. If it says Codex remote control is off and turning it on restarts
-Codex's background server, ask the user before running `ssh <computer> codex remote-control
-start`: the restart cuts off Codex sessions running there. If Codex isn't signed in, the user
-runs `ssh -t <computer> codex` and signs in with ChatGPT. To see sessions in the Codex app, the
+Codex's background server, ask the user before running the `codex remote-control start` command rc printed: the restart cuts off Codex sessions running there. If Codex isn't signed in, the user
+runs the sign-in command rc printed and signs in with ChatGPT. To see sessions in the Codex app, the
 user pairs the computer once in the app (Settings > Connections);
-`ssh <computer> codex remote-control pair` prints a manual pairing code. If remote control is
+`codex remote-control pair` on that computer prints a manual pairing code. Over ssh, give Codex's
+full path in single quotes (`ssh <computer> '~/.local/bin/codex remote-control pair'`): a plain
+`ssh <computer> codex` often says "command not found". If remote control is
 refused ("Contact your ChatGPT workspace administrator"), the account doesn't allow it, so every
 computer signed into that account fails the same way. Tell the user; if they want Codex sessions
 anyway, set `CODEX_REMOTE='off'` (sessions run in tmux and they attach with rc) and run

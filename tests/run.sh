@@ -162,7 +162,7 @@ check "codex: a running server with remote control off isn't restarted" has "cut
 check "...and exits 1" code 1
 check "...and no session starts" eval '! alive cx-busy'
 check "...and remote control isn't turned on" test ! -e "$R/codex-rc-calls"
-run doctor box --codex; check "doctor --codex reports remote control off" has "ssh box codex remote-control start"
+run doctor box --codex; check "doctor --codex reports remote control off" has "ssh box '$R/.local/bin/codex remote-control start'"
 kill "$SERVER" 2>/dev/null; wait "$SERVER" 2>/dev/null
 run box -d cx --codex;  check "codex: starts" has "Started Codex session 'cx' on box"
                         check "...turns remote control on" has "open fakehost in the Codex app"
@@ -221,7 +221,7 @@ run badremote -d x --codex; check "a bad CODEX_REMOTE is an error" has "CODEX_RE
 rm -f "$R/codex-rc-denied"
 touch "$R/codex-rc-mfa"
 run box -d cx-mfa --codex; check "codex: an MFA refusal shows ChatGPT's reason" has "Multi-factor authentication required"
-                        check "...and how to sign in again" has "codex login --device-auth"
+                        check "...and how to sign in again, with the full path ssh needs" has "ssh -t box '$R/.local/bin/codex login --device-auth'"
                         check "...and exits 1" code 1
 run doctor box --codex; check "doctor explains an MFA refusal too" has "Turn on MFA"
 rm -f "$R/codex-rc-mfa"

@@ -96,6 +96,7 @@ load_computer() {
 # Pick the agent (claude or codex; a --codex/--claude flag beats the AGENT setting) and its flags.
 # RC_ARGS adds flags for one run; a permission flag there replaces rc's default permission flag.
 use_agent() {
+  AGENT_BIN=""
   [ -z "${1:-}" ] || AGENT=$1
   [ -z "${2:-}" ] || CODEX_REMOTE=$2
   case $CODEX_REMOTE in
@@ -310,6 +311,7 @@ start)
     fi
   fi
   bin=$(find_bin "$agent") || { echo "error $agent"; return 0; }
+  echo "bin $bin"
   d=$(expand "$dir")
   if [ ! -d "$d" ]; then
     if [ "$mk" = 1 ]; then mkdir -p "$d" || { echo "error couldn't create $d"; return 0; }; echo "made $d"
@@ -402,6 +404,7 @@ doctor)
   t=""; command -v timeout >/dev/null 2>&1 && t="timeout 20"
   if [ "$agent" = codex ]; then
     if codex=$(find_bin codex); then
+      echo "bin $codex"
       v=$($t "$codex" --version </dev/null 2>/dev/null | head -n 1 | awk '{print $NF}')
       echo "ok Codex ${v:-?} at $codex"
       if [ "$rcmode" = off ]; then echo "ok remote control is off for this computer in rc's settings, so rc doesn't check it"
@@ -416,6 +419,7 @@ doctor)
       echo "fail Codex isn't installed (or rc can't find it). Install it: npm install -g @openai/codex"
     fi
   elif claude=$(find_bin claude); then
+    echo "bin $claude"
     v=$($t "$claude" --version </dev/null 2>/dev/null | head -n 1 | awk '{print $1}')
     echo "ok Claude Code ${v:-?} at $claude"
     if [ -n "$v" ] && [ "$(printf '2.1.51\n%s\n' "$v" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" != 2.1.51 ]; then
@@ -500,13 +504,23 @@ kill_session() {
   echo "Stopped '$1' on $C."
 }
 
+# A command for the user to run the agent's program on $C over ssh: agent_ssh [-t] <args...>.
+# `ssh host codex` often fails because a command run over ssh doesn't get ~/.local/bin (or npm's
+# folder) on its PATH, so this uses the full path rc found there, or a login shell if it found none.
+agent_ssh() {
+  local t=""
+  if [ "${1:-}" = -t ]; then t=" -t"; shift; fi
+  if [ -n "$AGENT_BIN" ]; then printf "ssh%s %s '%s'" "$t" "$SSH_HOST" "$AGENT_BIN${*:+ $*}"
+  else printf "ssh%s %s 'bash -lc \"%s\"'" "$t" "$SSH_HOST" "$AGENT${*:+ $*}"; fi
+}
+
 # What to do about the reasons ChatGPT gives for refusing remote control ($1: rc's report).
 codex_refusal_hint() {
   case $1 in
     *"Multi-factor authentication required"*)
-      printf '%s ' "ChatGPT wants a sign-in with multi-factor authentication, and Codex on $C signed in without it (an emailed code doesn't count). Turn on MFA for your ChatGPT account if it's off, then sign Codex in again there: ssh -t $SSH_HOST codex login --device-auth." ;;
+      printf '%s ' "ChatGPT wants a sign-in with multi-factor authentication, and Codex on $C signed in without it (an emailed code doesn't count). Turn on MFA for your ChatGPT account if it's off, then sign Codex in again there: $(agent_ssh -t login --device-auth)" ;;
     *"workspace administrator"*)
-      printf '%s ' "The ChatGPT account Codex is signed into on $C isn't allowed to use remote control; every computer signed into it gets the same answer. Ask its workspace admin to turn Remote Control on, or sign Codex in with an account that has it (ssh -t $SSH_HOST codex login --device-auth)." ;;
+      printf '%s ' "The ChatGPT account Codex is signed into on $C isn't allowed to use remote control; every computer signed into it gets the same answer. Ask its workspace admin to turn Remote Control on, or sign Codex in with an account that has it: $(agent_ssh -t login --device-auth)" ;;
   esac
 }
 
@@ -515,14 +529,14 @@ codex_local_hint() {
 }
 
 codex_off_msg() {
-  printf '%s' "Codex remote control is off on $C, and turning it on restarts Codex's background server there, which cuts off any Codex sessions running on $C now. When that's OK, run 'ssh $SSH_HOST codex remote-control start' once, then try again."
+  printf '%s' "Codex remote control is off on $C, and turning it on restarts Codex's background server there, which cuts off any Codex sessions running on $C now. When that's OK, run this once, then try again: $(agent_ssh remote-control start)"
 }
 
 start_failed() {
   case $1 in
     tmux) die "tmux isn't installed on $C. Install it there (Debian/Ubuntu: sudo apt install tmux; Fedora: sudo dnf install tmux; macOS: brew install tmux), then try again." ;;
     claude) die "Claude Code isn't installed on $C, or rc can't find it. Install it there: curl -fsSL https://claude.ai/install.sh | bash" ;;
-    codex) die "Codex isn't installed on $C, or rc can't find it. Install it there: npm install -g @openai/codex (then sign in once: ssh -t $SSH_HOST codex)" ;;
+    codex) die "Codex isn't installed on $C, or rc can't find it. Install it there: npm install -g @openai/codex (then sign in once: $(agent_ssh -t))" ;;
     codexoff) die "$(codex_off_msg)" ;;
     codexrc) printf '%s' "$2" >&2; die "Codex remote control on $C isn't connecting, so the Codex app can't reach a session there ('codex remote-control start' output above). Nothing was started. $(codex_refusal_hint "$2")$(codex_local_hint)" ;;
     nodir\ *) die "the folder ${1#nodir } doesn't exist on $C. Create it, or change DIR in $CFILE (quote a leading ~ so it means $C's home: DIR='~/code')." ;;
@@ -546,6 +560,7 @@ start_session() {
       cwd) cwd=$rest ;;
       url) url=$rest ;;
       rchost) rchost=$rest ;;
+      bin) AGENT_BIN=$rest ;;
       note) [ "$rest" != noauto ] || noauto=1 ;;
       warn) warning=$rest; status=2 ;;
       pane) screen="$screen    $rest
@@ -573,7 +588,7 @@ EOF
   elif [ "$AGENT" = codex ] && [ "$REMOTE_MODE" = off ] && [ $existed = 0 ]; then
     echo "No remote control, so the Codex app can't see it. It keeps running on $C when you disconnect."
   fi
-  [ $noauto = 0 ] || say "note: Codex on $C doesn't have --approve-for-me, so the session uses Codex's own permission settings. Update it: ssh $SSH_HOST codex update"
+  [ $noauto = 0 ] || say "note: Codex on $C doesn't have --approve-for-me, so the session uses Codex's own permission settings. Update it: $(agent_ssh update)"
   case $warning in
     trust) echo "It's waiting for you to trust $cwd ($AGENT_NAME asks once per folder). Attach to answer: rc $C $actual" ;;
     setup)
@@ -654,6 +669,7 @@ doctor() {
     kind=${line%% *}; rest=${line#* }
     case $kind in
       ok) ok "$rest" ;;
+      bin) AGENT_BIN=$rest ;;
       warn) warnl "$rest" ;;
       fail) [ "$rest" != codexoff ] || rest=$(codex_off_msg); bad "$rest"; fails=$((fails + 1)) ;;
       trusted) trusted="$trusted        $rest
@@ -697,7 +713,7 @@ EOF
     echo
     echo "All good. Try: rc $C <name> --codex"
     echo "If '$rchost' isn't in the Codex app yet, pair it once: in the Codex app, Settings > Connections;"
-    echo "'ssh $SSH_HOST codex remote-control pair' prints a manual pairing code."
+    echo "$(agent_ssh remote-control pair) prints a manual pairing code."
     return 0
   fi
   case $warning in
@@ -712,15 +728,15 @@ EOF
     setup)
       if [ "$AGENT" = codex ]; then
         bad "Codex on $C isn't signed in yet."
-        echo "        Fix: run 'ssh -t $SSH_HOST codex' in a terminal and sign in with ChatGPT. Then type /exit."
+        echo "        Fix: run $(agent_ssh -t) in a terminal and sign in with ChatGPT. Then type /exit."
       else
         bad "Claude Code on $C hasn't been set up yet."
-        echo "        Fix: run 'ssh -t $SSH_HOST claude' in a terminal, pick a theme, and log in"
+        echo "        Fix: run $(agent_ssh -t) in a terminal, pick a theme, and log in"
         echo "        with your Claude account (Pro, Max, Team, or Enterprise). Then type /exit."
       fi ;;
     update)
       bad "Codex on $C stopped at an update question."
-      echo "        Fix: update it (ssh $SSH_HOST codex update), then run: rc doctor $C$flag" ;;
+      echo "        Fix: update it ($(agent_ssh update)), then run: rc doctor $C$flag" ;;
     rc)
       bad "Remote Control isn't available for the Claude login on $C. Its screen:"
       printf '%s\n' "$screen"
