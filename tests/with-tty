@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+# Test helper: with-tty <screen-file> <action> <action-after-resize> <command...>
+# Runs the command on a terminal of its own (100x30, TERM=xterm-256color) and saves what it draws
+# in <screen-file>. A second after it first draws something, types "typed-keys", runs <action>
+# (sh -c), resizes the terminal to 120x40, runs <action-after-resize>, and then gives the command
+# up to 15 seconds to exit. Exits with the command's status (124 if it was still running).
+import fcntl, os, pty, select, struct, subprocess, sys, termios, time
+
+screen, actions, argv = sys.argv[1], sys.argv[2:4], sys.argv[4:]
+
+
+def setsize(fd, rows, cols):
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+
+os.environ["TERM"] = "xterm-256color"
+pid, m = pty.fork()
+if pid == 0:
+    setsize(0, 30, 100)
+    os.execvp(argv[0], argv)
+
+out, first, acted, deadline = b"", None, False, time.time() + 15
+while time.time() < deadline:
+    if select.select([m], [], [], 0.1)[0]:
+        try:
+            b = os.read(m, 65536)
+        except OSError:
+            b = b""
+        if not b:
+            break
+        out += b
+        first = first or time.time()
+    if first and not acted and time.time() - first > 1:
+        acted, deadline = True, time.time() + 15
+        os.write(m, b"typed-keys")
+        time.sleep(0.3)
+        if actions[0]:
+            subprocess.run(["sh", "-c", actions[0]])
+        setsize(m, 40, 120)
+        time.sleep(0.5)
+        if actions[1]:
+            subprocess.run(["sh", "-c", actions[1]])
+done, st, wait = 0, 0, time.time() + 2
+while not done and time.time() < wait:
+    done, st = os.waitpid(pid, os.WNOHANG)
+    time.sleep(0.05)
+if not done:
+    os.kill(pid, 9)
+    os.waitpid(pid, 0)
+open(screen, "wb").write(out)
+sys.exit(124 if not done else os.WEXITSTATUS(st) if os.WIFEXITED(st) else 128 + os.WTERMSIG(st))
