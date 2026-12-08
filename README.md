@@ -82,6 +82,12 @@ profile and open a new terminal (or run `~/.local/bin/rc` until you do). To upda
 session keeps running. When `claude` exits, the tmux session stays open so you can read what it
 printed; press Enter for a shell on that computer, or `Ctrl-D` to close the session.
 
+What you copy in an attached session lands on your own clipboard, in any terminal. tmux, and Codex
+through tmux (mouse selection, `/copy`), hand copies to the terminal as a clipboard escape (OSC 52)
+that some terminals ignore, macOS Terminal among them. So rc passes each copy to your clipboard
+itself: `pbcopy` on a Mac, `wl-copy`, `xclip` or `xsel` on Linux. This needs python3. When rc
+itself runs over SSH, the copy goes to your terminal instead.
+
 ### Projects
 
 Point `DIR` at the folder that holds your repos, and name a project as the first word. If that

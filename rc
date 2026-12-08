@@ -536,6 +536,132 @@ codex_off_msg() {
   printf '%s' "Codex remote control is off on $C, and turning it on restarts Codex's background server there, which cuts off any Codex sessions running on $C now. When that's OK, run this once, then try again: $(agent_ssh remote-control start)"
 }
 
+# Copying from an attached session. tmux (and Codex, through tmux) puts what you copy on your
+# clipboard by sending the terminal a clipboard escape (OSC 52), and some terminals ignore it:
+# macOS Terminal does. So rc attaches through a small relay that hands those copies to this
+# computer's clipboard itself and passes everything else through.
+
+# The command that takes text for this computer's clipboard, if there is one and it's yours.
+local_clipboard() {
+  # rc running over ssh: this computer's clipboard isn't the one in front of you, so let the
+  # escape through to your terminal instead.
+  [ -z "${SSH_CONNECTION:-}" ] || return 1
+  if command -v pbcopy >/dev/null 2>&1; then echo pbcopy
+  elif [ -n "${WAYLAND_DISPLAY:-}" ] && command -v wl-copy >/dev/null 2>&1; then echo wl-copy
+  elif [ -n "${DISPLAY:-}" ] && command -v xclip >/dev/null 2>&1; then echo "xclip -selection clipboard"
+  elif [ -n "${DISPLAY:-}" ] && command -v xsel >/dev/null 2>&1; then echo "xsel --clipboard --input"
+  else return 1; fi
+}
+
+# python3 that runs without asking anything: on a Mac without the developer tools, /usr/bin/python3
+# opens an installer window instead.
+have_python() {
+  local p
+  p=$(command -v python3 2>/dev/null) || return 1
+  [ "$p" != /usr/bin/python3 ] || [ "$(uname -s)" != Darwin ] || xcode-select -p >/dev/null 2>&1
+}
+
+# The relay: python3 -c "$(clipboard_relay)" <copy command> <program> [args...] runs the program
+# (ssh) on a terminal of its own, passes keys and screen through, and sends each OSC 52 copy to the
+# copy command instead of the terminal.
+clipboard_relay() {
+  cat <<'PY'
+import base64, fcntl, os, pty, re, select, signal, subprocess, sys, termios, tty
+
+copy, argv = sys.argv[1], sys.argv[2:]
+COPY = re.compile(rb"\x1b\]52;[A-Za-z0-9]*;([A-Za-z0-9+/=]*|\?)(?:\x07|\x1b\\)")
+# The end of the output may be the start of a copy that the next read finishes.
+OPEN = re.compile(rb"\x1b(?:\](?:5(?:2(?:;[A-Za-z0-9]*(?:;[A-Za-z0-9+/=?]*\x1b?)?)?)?)?)?\Z")
+HOLD = 1 << 26
+
+
+def size():
+    try:
+        return fcntl.ioctl(0, termios.TIOCGWINSZ, b"\0" * 8)
+    except OSError:
+        return None
+
+
+modes, ws = termios.tcgetattr(0), size()
+pid, pt = pty.fork()
+if pid == 0:
+    try:
+        termios.tcsetattr(0, termios.TCSANOW, modes)
+        if ws:
+            fcntl.ioctl(0, termios.TIOCSWINSZ, ws)
+        os.execvp(argv[0], argv)
+    except OSError as e:
+        sys.stderr.write("rc: can't run %s: %s\r\n" % (argv[0], e))
+    os._exit(127)
+
+
+def resize(*_):
+    w = size()
+    if w:
+        try:
+            fcntl.ioctl(pt, termios.TIOCSWINSZ, w)
+        except OSError:
+            pass
+
+
+def clip(data):
+    try:
+        text = base64.b64decode(data)
+        p = subprocess.Popen(copy, shell=True, stdin=subprocess.PIPE,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        p.communicate(text, timeout=5)
+    except Exception:
+        pass
+
+
+def relay(b):
+    out, at = bytearray(), 0
+    for m in COPY.finditer(b):
+        out += b[at:m.start()]
+        at = m.end()
+        if m.group(1) != b"?":
+            clip(m.group(1))
+    rest = b[at:]
+    m = OPEN.search(rest)
+    if m and len(rest) - m.start() < HOLD:
+        return bytes(out + rest[:m.start()]), rest[m.start():]
+    return bytes(out + rest), b""
+
+
+def put(fd, b):
+    while b:
+        b = b[os.write(fd, b):]
+
+
+signal.signal(signal.SIGWINCH, resize)
+tty.setraw(0)
+held, ins = b"", [0, pt]
+try:
+    while True:
+        r = select.select(ins, [], [])[0]
+        if 0 in r:
+            b = os.read(0, 65536)
+            if b:
+                put(pt, b)
+            else:
+                ins.remove(0)
+        if pt in r:
+            try:
+                b = os.read(pt, 65536)
+            except OSError:
+                b = b""
+            if not b:
+                break
+            out, held = relay(held + b)
+            put(1, out)
+    put(1, held)
+finally:
+    termios.tcsetattr(0, termios.TCSADRAIN, modes)
+st = os.waitpid(pid, 0)[1]
+sys.exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 128 + os.WTERMSIG(st))
+PY
+}
+
 start_failed() {
   case $1 in
     tmux) die "tmux isn't installed on $C. Install it there (Debian/Ubuntu: sudo apt install tmux; Fedora: sudo dnf install tmux; macOS: brew install tmux), then try again." ;;
@@ -609,7 +735,11 @@ EOF
   esac
   [ -z "$screen" ] || printf '%s' "$screen"
   if [ "$attach" = 1 ]; then
-    exec ssh -t "$SSH_HOST" "bash -c 'PATH=\$PATH:/opt/homebrew/bin:/usr/local/bin; exec tmux attach -t =$actual'"
+    local tm="bash -c 'PATH=\$PATH:/opt/homebrew/bin:/usr/local/bin; exec tmux attach -t =$actual'" copy
+    if copy=$(local_clipboard) && have_python; then
+      exec python3 -c "$(clipboard_relay)" "$copy" ssh -t "$SSH_HOST" "$tm"
+    fi
+    exec ssh -t "$SSH_HOST" "$tm"
   fi
   [ $status = 0 ] && echo "Attach: rc $C $actual"
   return $status

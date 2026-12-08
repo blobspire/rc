@@ -17,7 +17,7 @@ cp "$ROOT/tests/fake-claude" "$RC_TEST_REMOTE_HOME/.local/bin/claude"
 cp "$ROOT/tests/fake-codex" "$RC_TEST_REMOTE_HOME/.local/bin/codex"
 chmod +x "$T/bin/ssh" "$RC_TEST_REMOTE_HOME/.local/bin/claude" "$RC_TEST_REMOTE_HOME/.local/bin/codex"
 export PATH="$T/bin:$PATH" HOME=$T/home RC_CONFIG_DIR=$T/config RC_WAIT=8
-unset RC_DIR RC_ARGS XDG_CONFIG_HOME TMUX CODEX_HOME
+unset RC_DIR RC_ARGS XDG_CONFIG_HOME TMUX CODEX_HOME SSH_CONNECTION
 cleanup() { TMUX_TMPDIR=$RC_TEST_TMUX tmux kill-server >/dev/null 2>&1; rm -rf "$T"; }
 trap cleanup EXIT
 
@@ -139,6 +139,44 @@ run box2 -d web deploy; check "projects work in a DIR with a space" test "$(cat 
 # --- attaching without a terminal ---------------------------------------------------------
 run box attachme;       check "no terminal: starts in the background instead" has "Not attaching"
                         check "...and still starts it" alive attachme
+
+# --- attaching: what you copy reaches this computer's clipboard ----------------------------
+# tmux (and Codex, through tmux) sends copies to the terminal as an OSC 52 escape, which macOS
+# Terminal ignores; rc's relay hands them to the clipboard (here a fake pbcopy) instead.
+if command -v python3 >/dev/null; then
+  printf '#!/bin/sh\ncat > "%s/clipboard"\n' "$T" > "$T/bin/pbcopy"; chmod +x "$T/bin/pbcopy"
+  tm="TMUX_TMPDIR='$RC_TEST_TMUX' tmux"
+  # Copy the way Codex does: put text in a tmux buffer and have tmux send it to the client.
+  copy="c=\$($tm list-clients -t =att -F '#{client_name}'); printf 'copied ✓' | $tm load-buffer -w -t \"\$c\" -
+        $tm list-clients -t =att -F '#{client_width}x#{client_height}' > '$T/size1'"
+  after="$tm list-clients -t =att -F '#{client_width}x#{client_height}' > '$T/size2'; $tm detach-client -s att"
+  with_tty() { OUT=$(python3 "$ROOT/tests/with-tty" "$T/screen" "$@" 2>&1); CODE=$?; }
+  run box -d att
+  with_tty "$copy" "$after" "$RUN_BASH" "$ROOT/rc" box att
+  check "attach: a copy in the session reaches this computer's clipboard" test "$(cat "$T/clipboard" 2>/dev/null)" = "copied ✓"
+  check "...and rc exits 0 when you detach" code 0
+  check "...the session gets this terminal's size" test "$(cat "$T/size1")" = 100x30
+  check "...and follows it when it changes" test "$(cat "$T/size2")" = 120x40
+  check "...keys reach the session" eval "$tm capture-pane -p -t =att: | grep -q typed-keys"
+  OUT=$(cat "$T/screen")
+  check "...the screen comes through" has "session_TEST_att"
+  check "...and the escape itself doesn't reach the terminal" lacks "]52;"
+  rm -f "$T/clipboard"
+  SSH_CONNECTION="10.0.0.1 1 10.0.0.2 22" with_tty "$copy" "$after" "$RUN_BASH" "$ROOT/rc" box att
+  OUT=$(cat "$T/screen")
+  check "rc running over ssh leaves copies to the terminal" has "]52;"
+  check "...and doesn't touch that computer's clipboard" test ! -e "$T/clipboard"
+  # A copy split across reads, and an escape that only looks like one.
+  relay=$(awk '/^clipboard_relay\(\)/ { f = 1 } f && /^PY$/ { exit } f && p { print } f && /<<.PY.$/ { p = 1 }' "$ROOT/rc")
+  with_tty "" "" python3 -c "$relay" "cat > '$T/clipboard'" sh -c \
+    "printf 'a\\033]52;c;aGVs'; sleep 0.3; printf 'bG8=\\033\\\\b \\033]52;c;no good\\007 c'; sleep 1.5"
+  check "relay: a copy split across reads still reaches the clipboard" test "$(cat "$T/clipboard" 2>/dev/null)" = hello
+  OUT=$(cat "$T/screen")
+  check "...and leaves no trace on the screen" has "ab "
+  check "...and something that isn't a copy passes through" has "]52;c;no good"
+else
+  echo "skipped the clipboard tests: no python3"
+fi
 
 # --- networks -----------------------------------------------------------------------------
 printf 'NET="touch %s/hook-ran"\n' "$T" > "$T/config/computers/box3"
