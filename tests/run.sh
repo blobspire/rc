@@ -196,6 +196,7 @@ run box -d cx-denied --codex; check "codex: a refused connection isn't reported 
                         check "...and shows the reason from Codex's log" has "workspace administrator"
                         check "...and exits 1" code 1
                         check "...and suggests running without remote control" has "add --no-remote"
+                        check "...and explains the refusal" has "isn't allowed to use remote control"
 # Without remote control: rc never asks Codex for it, so a refusing account doesn't matter.
 run box -d cx-local --codex --no-remote
 check "codex --no-remote starts even where remote control is refused" has "Started Codex session 'cx-local'"
@@ -218,6 +219,12 @@ run box -d cl-local --no-remote; check "--no-remote without Codex is an error" h
 printf "CODEX_REMOTE=maybe\n" > "$T/config/computers/badremote"
 run badremote -d x --codex; check "a bad CODEX_REMOTE is an error" has "CODEX_REMOTE must be on or off"
 rm -f "$R/codex-rc-denied"
+touch "$R/codex-rc-mfa"
+run box -d cx-mfa --codex; check "codex: an MFA refusal shows ChatGPT's reason" has "Multi-factor authentication required"
+                        check "...and how to sign in again" has "codex login --device-auth"
+                        check "...and exits 1" code 1
+run doctor box --codex; check "doctor explains an MFA refusal too" has "Turn on MFA"
+rm -f "$R/codex-rc-mfa"
 run box -d cx-after --codex; check "codex: a connection after the failure counts" has "Started Codex session 'cx-after'"
 run box;                check "the list marks Codex sessions" has "Codex: in the Codex app as fakehost"
 run box -k cx;          check "codex sessions stop the same way" has "Stopped 'cx'"

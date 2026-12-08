@@ -10,15 +10,18 @@ case ${1:-} in
   remote-control)
     [ "${2:-}" = --help ] && exit 0
     if [ -f "$HOME/codex-rc-broken" ]; then echo "Error: not signed in to ChatGPT"; exit 1; fi
-    if [ -f "$HOME/codex-rc-denied" ]; then
-      # What a refusing ChatGPT workspace looks like: "still connecting", and the reason in the log.
-      python3 - "${CODEX_HOME:-$HOME/.codex}/logs_2.sqlite" <<'PY'
+    if [ -f "$HOME/codex-rc-denied" ] || [ -f "$HOME/codex-rc-mfa" ]; then
+      # What a refusal looks like: "still connecting", and ChatGPT's reason in the log (a workspace
+      # that doesn't allow remote control, or a sign-in without multi-factor authentication).
+      body='{"detail":{"message":"Unauthorized: Contact your ChatGPT workspace administrator for access."}}'
+      [ -f "$HOME/codex-rc-mfa" ] && body='{"detail":"Multi-factor authentication required"}'
+      python3 - "${CODEX_HOME:-$HOME/.codex}/logs_2.sqlite" "$body" <<'PY'
 import sqlite3, sys, time
 c = sqlite3.connect(sys.argv[1])
 c.execute("create table if not exists logs (id integer primary key, ts integer, feedback_log_body text)")
 c.execute("insert into logs (ts, feedback_log_body) values (?, ?)", (int(time.time()),
   'failed to connect to app-server remote control websocket error=remote control server enrollment failed: '
-  'HTTP 403 Forbidden, body: {"detail":{"message":"Unauthorized: Contact your ChatGPT workspace administrator for access."}}'))
+  'HTTP 403 Forbidden, request-id: x, body: ' + sys.argv[2] + ' error_kind=PermissionDenied'))
 c.commit()
 PY
       echo "Remote control is enabled on fakehost and still connecting."

@@ -206,7 +206,9 @@ settings that turn Remote Control off, then starts and stops a test session.
 - **"Codex remote control ... isn't connecting".** rc shows the reason from Codex's log. "Contact
   your ChatGPT workspace administrator" means the ChatGPT workspace Codex is signed into doesn't
   allow remote control: ask its admin, or sign Codex into a workspace that does (`codex logout`,
-  then `ssh -t <computer> codex`). Until then, `--no-remote` runs Codex there without remote
+  then `ssh -t <computer> codex`). "Multi-factor authentication required" means Codex signed in
+  without MFA (an emailed code doesn't count): turn on MFA for your ChatGPT account, then sign in
+  again with `ssh -t <computer> codex login --device-auth`. Until then, `--no-remote` runs Codex there without remote
   control. Codex's background server keeps retrying the refused connection every few seconds;
   `ssh <computer> codex remote-control stop` stops it (and any Codex sessions running on it).
 - **Sessions on a Mac go offline.** The Mac is probably asleep; `rc doctor` warns about this.
