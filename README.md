@@ -107,6 +107,8 @@ Listing, `-s`, `-k`, attaching, and projects work the same for both.
 Codex's remote control works per computer, not per session: `codex remote-control start` makes
 the computer show up in the Codex app (or ChatGPT's Codex tab), and its Codex sessions appear in
 the app's list there. So instead of a control URL, rc prints the name the computer has in the app.
+rc starts each Codex session on that background server (`codex --remote unix://`): a plain `codex`
+runs a server of its own, and the app doesn't see sessions there.
 Pair each computer with the app once (in the Codex app, Settings > Connections;
 `ssh devbox '~/.local/bin/codex remote-control pair'` prints a manual pairing code; rc prints the
 command with the path Codex has on that computer).
