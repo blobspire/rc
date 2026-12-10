@@ -12,16 +12,26 @@ if [ -f "$HOME/untrusted-dirs" ] && grep -qxF "$PWD" "$HOME/untrusted-dirs"; the
 fi
 # A session that lost (or has) Remote Control, for rc -r. Like Claude Code it writes a record of
 # itself to ~/.claude/sessions/<pid>.json, draws an input box (a dimmed suggestion when empty),
-# and takes keys; Enter on "/remote-control <name>" connects. Every key it gets goes to keys-<name>.
+# and takes keys; Enter on "/remote-control <name>" connects. Every key it gets goes to
+# keys-<name>, and what its input box holds to buf-<name>.
 #   *live*     connected; its screen still shows an older link than its record
 #   *drop*     Remote Control dropped because the login changed
 #   *draft*    dropped, with unsent text in the input box
-#   *menu*     dropped, with a menu open (it has the keyboard, so keys change nothing)
-#   *renamed*  dropped, renamed with /rename to "Renamed Title"
+#   *menu*     dropped, with a menu open above the box (it has the keyboard: keys change nothing)
+#   *renamed*  dropped, renamed with /rename to "Renamed Title"; *semi* to "ends with;"
 #   *stuck*    dropped, and /remote-control never connects
+#   *chatty*   dropped; its conversation mentions keys a menu would ("press Enter to confirm")
+#   *trunc*    dropped; its input box takes only the first 10 characters typed
+#   *garble*   dropped; it shows every "o" typed as "0"
+#   *twin*     dropped; next to its record lie others for the same pane: a newer claude started
+#              inside it, a dead process, a live process that isn't claude, a non-interactive one
+#   *oddid*    dropped; reconnects with a link id in a format rc doesn't know
+#   *slowrec*  dropped; its record is missing for 2 s while it reconnects
+#   *paste*    dropped; a dimmed paste placeholder stays in the box ahead of anything typed
+#   *longghost* dropped; its dimmed suggestion is long enough to wrap onto a second row
 interactive() {
   local rule="────────────────────────────────────────" buf="" ghost="yes go ahead" menu="" hist c arg
-  local jname=derived-name jsrc=derived bridge=null where js="$HOME/.claude/sessions/$$.json"
+  local jname=derived-name jsrc=derived bridge=null where js="$HOME/.claude/sessions/$$.json" kids="" paste=""
   where=$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}:#{window_id}.#{pane_id}')
   mkdir -p "$HOME/.claude/sessions"
   hist="  /remote-control is active · Continue here, on your phone, or at
@@ -33,17 +43,37 @@ interactive() {
 " ;;
   esac
   case $name in *draft*) buf="my unsent words" ;; esac
-  case $name in *renamed*) jname="Renamed Title" jsrc=user ;; esac
+  case $name in *paste*) paste="[Pasted text #1 +20 lines] " ghost="" ;; esac
+  case $name in *longghost*) ghost=$(printf 'go on and do the next step %.0s' 1 2 3 4 5 6 7 8 9 10) ;; esac
+  case $name in *renamed*) jname="Renamed Title" jsrc=user ;; *semi*) jname="ends with;" jsrc=user ;; esac
   case $name in *menu*) menu=1; hist="$hist  Settings  Status  Config
   ←/→ to switch · esc to close
+" ;; esac
+  case $name in *chatty*) hist="$hist● Use the arrow keys to navigate the list, then press Enter to confirm.
+● Anything else?
+✻ Worked for 2s
 " ;; esac
   record() {
     printf '{"pid":%d,"kind":"interactive","tmux":"%s","name":"%s","nameSource":"%s","bridgeSessionId":%s,"startedAt":1}\n' \
       "$$" "$where" "$jname" "$jsrc" "$bridge" > "$js"
   }
+  other() {  # other <pid> <kind> <startedAt> <link id>: another record for this same pane
+    printf '{"pid":%d,"kind":"%s","tmux":"%s","name":"x","nameSource":"derived","bridgeSessionId":"%s","startedAt":%s}\n' \
+      "$1" "$2" "$where" "$4" "$3" > "$HOME/.claude/sessions/$1.json"
+  }
+  trap 'kill $kids 2>/dev/null' EXIT
+  trap 'exit' HUP TERM
+  case $name in *twin*)
+    (exec -a claude-child sleep 120) & kids="$kids $!"; other $! interactive 2 session_CHILD
+    (exec -a claude-print sleep 120) & kids="$kids $!"; other $! print 0 session_PRINT
+    sleep 120 & kids="$kids $!"; other $! interactive 0 session_NOTCLAUDE
+    (exit 0) & wait $!; other $! interactive 0 session_DEAD ;;
+  esac
   draw() {
+    printf '%s' "$buf" > "$HOME/buf-$name"
     printf '\033[H\033[2J%s%s\n' "$hist" "$rule"
-    if [ -n "$buf" ]; then printf '❯\302\240%s\n' "$buf"
+    if [ -n "$paste" ]; then printf '❯\302\240\033[2m%s\033[0m%s\n' "$paste" "$buf"
+    elif [ -n "$buf" ]; then printf '❯\302\240%s\n' "$buf"
     elif [ -n "$ghost" ]; then printf '❯\302\240\033[2m%s\033[0m\n' "$ghost"
     else printf '❯\302\240\n'; fi
     printf '%s\n  ⏵⏵ auto mode on' "$rule"
@@ -62,10 +92,17 @@ interactive() {
             printf '%s' "$arg" > "$HOME/rcname-$name"
             hist="$hist❯ $buf
 "
-            case $name in *stuck*) ;; *)
-              bridge="\"session_TEST_RC_$(printf '%s' "$arg" | tr -c 'A-Za-z0-9' '_')\""
-              record
-              hist="$hist  /remote-control is active · Continue here, on your phone, or at
+            case $name in
+              *stuck*) ;;
+              *oddid*) bridge='"cse_01NEWFORMAT"'; record
+                hist="$hist  /remote-control is active · Continue here, on your phone, or at
+  https://claude.ai/code/session_TEST_ODD
+" ;;
+              *)
+                case $name in *slowrec*) : > "$js"; sleep 2 ;; esac
+                bridge="\"session_TEST_RC_$(printf '%s' "$arg" | tr -c 'A-Za-z0-9' '_')\""
+                record
+                hist="$hist  /remote-control is active · Continue here, on your phone, or at
   https://claude.ai/code/${bridge//\"/}
 " ;;
             esac ;;
@@ -74,15 +111,19 @@ interactive() {
 " ;;
         esac
         buf="" ;;
-      *) buf="$buf$c" ;;
+      *)
+        case $name in *trunc*) [ ${#buf} -lt 10 ] || c="" ;; *garble*) [ "$c" != o ] || c=0 ;; esac
+        buf="$buf$c" ;;
     esac
     draw
   done
-  sleep 600
+  exit 0
 }
 
 case $name in
-  *live*|*drop*|*draft*|*menu*|*renamed*|*stuck*) interactive ;;
+  *live*|*drop*|*draft*|*menu*|*renamed*|*semi*|*stuck*|*chatty*|*trunc*|*garble*|*twin*|*oddid*|*slowrec*|\
+  *paste*|*longghost*)
+    interactive ;;
   *trust*)
     echo " Quick safety check: Is this a project you created or one you trust?"
     echo " ❯ No, exit"

@@ -286,11 +286,17 @@ run doctor box --codex; check "doctor --codex passes" has "All good. Try: rc box
 # --- reconnecting Remote Control (-r) -------------------------------------------------------
 if command -v python3 >/dev/null; then
   keys() { cat "$R/keys-$1" 2>/dev/null; }
-  for s in rlive rdrop rdraft rmenu rrenamed rstuck; do run box -d $s; done
+  box_of() { cat "$R/buf-$1" 2>/dev/null; }
+  tm="env TMUX_TMPDIR=$RC_TEST_TMUX tmux"
+  for s in rlive rdrop rdraft rmenu rrenamed rstuck rchatty rtrunc rgarble rtwin roddid rslowrec rsemi rcopy-drop rvictim-drop rforged rpaste rlongghost
+  do run box -d $s; done
   run box;                check "the list shows a dropped session as off, not its old link" has "rdrop                        (Remote Control off)"
                           check "...and says how to reconnect it" has "Reconnect one with: rc box -r <name>"
                           check "...and takes a connected session's link from its record, not an old one on screen" has "session_TEST_live_record"
                           check "...so no old link is shown" lacks "session_OLD"
+                          check "...and uses the session's own record, not a newer, dead, non-claude or non-interactive one" has "rtwin                        (Remote Control off)"
+                          check "...none of which shows" eval '! has session_CHILD && ! has session_DEAD && ! has session_NOTCLAUDE && ! has session_PRINT'
+  run ls;                 check "rc ls says how to reconnect too" has "Reconnect one with: rc box -r <name>"
   run box -r rdrop;       check "-r reconnects under the session's name" has "Reconnected 'rdrop' on box as 'rdrop'"
                           check "...and prints the new link" has "Control URL: https://claude.ai/code/session_TEST_RC_rdrop"
                           check "...and exits 0" code 0
@@ -300,31 +306,74 @@ if command -v python3 >/dev/null; then
                           check "...and -p still sends the message" has "Sent it: test"
                           check "...which arrives" test "$(cat "$R/msgs-rdrop")" = test
                           check "...without connecting again" test "$(keys rdrop)" = "/remote-control rdrop<Enter>test<Enter>"
+  run box -r rdrop -p "run the tests;"; check "a message ending in ; arrives whole (tmux would take it as a separator)" test "$(tail -n 1 "$R/msgs-rdrop")" = "run the tests;"
+  L=$(printf 'word%.0s ' $(seq 1 120))L
+  run box -r rdrop -p "$L";  check "a long message that wraps in the input box arrives whole" test "$(tail -n 1 "$R/msgs-rdrop")" = "$L"
   # shellcheck disable=SC2016  # the $ and backticks are the point: they must arrive unexpanded
   M='one line: with "quotes", $HOME and `ticks`'
   run box -r rrenamed -p "$M"
                           check "-r uses the name set with /rename" test "$(cat "$R/rcname-rrenamed")" = "Renamed Title"
                           check "...says so" has "as 'Renamed Title'"
                           check "...and sends the message intact" test "$(cat "$R/msgs-rrenamed")" = "$M"
+  run box -r rsemi;       check "a name ending in ; is typed whole" test "$(cat "$R/rcname-rsemi")" = "ends with;"
+  run box -r rtwin;       check "-r types into the session's own claude, among other records" has "Reconnected 'rtwin'"
+  run box -r rchatty;     check "a conversation that mentions menu keys isn't taken for a menu" has "Reconnected 'rchatty'"
+  run box -r roddid;      check "a link id rc doesn't know still counts as connected" has "Reconnected 'roddid'"
+                          check "...with the link from the screen" has "Control URL: https://claude.ai/code/session_TEST_ODD"
+  run box -r rslowrec;    check "a record missing for a moment doesn't end the wait" has "Reconnected 'rslowrec'"
   run box -r rdraft;      check "-r won't type over text in the input box" has "has text in its input box: 'my unsent words'"
                           check "...exits 2" code 2
                           check "...and typed nothing" test -z "$(keys rdraft)"
   run box -r rmenu;       check "-r won't type while a menu is open" has "showing a menu or question"
                           check "...exits 2" code 2
                           check "...and typed nothing" test -z "$(keys rmenu)"
-  run box -r rstuck;      check "-r reports a link that never comes" has "No Remote Control link for 'rstuck'"
+  $tm copy-mode -t =rcopy-drop:
+  run box -r rcopy-drop;  check "-r won't type into a pane in copy mode" has "copy mode"
+                          check "...exits 2" code 2
+                          check "...and nothing reached it" test -z "$(keys rcopy-drop)"
+  $tm send-keys -t =rcopy-drop: q
+  run box -r rtrunc;      check "-r doesn't press Enter when the box doesn't show what it typed" eval '! keys rtrunc | grep -q "<Enter>"'
+                          check "...deletes what it typed when the box shows only its start" test -z "$(box_of rtrunc)"
+                          check "...says so" has "deleted what it typed"
+                          check "...and exits 1" code 1
+  run box -r rgarble;     check "-r doesn't press Enter when the box shows something else" eval '! keys rgarble | grep -q "<Enter>"'
+                          check "...and leaves text it can't tell is its own" test "$(box_of rgarble)" = "/rem0te-c0ntr0l rgarble"
+                          check "...says so" has "left that text there"
+                          check "...and exits 1" code 1
+  run box -r rlongghost;  check "a dimmed suggestion that wraps onto a second row is still just a suggestion" has "Reconnected 'rlongghost'"
+  run box -r rpaste;      check "-r doesn't press Enter when dimmed text sits ahead of what it typed" eval '! keys rpaste | grep -q "<Enter>"'
+                          check "...leaves the box as it is" has "left that text there"
+                          check "...and exits 1" code 1
+  run box -r rstuck;      check "-r reports a link that never comes" has "No Remote Control link for 'rstuck' after 8s"
                           check "...with the screen" has "/remote-control rstuck"
                           check "...and exits 1" code 1
   run box -r rlive;       check "-r leaves a connected session alone" has "already has Remote Control, as 'rlive'"
                           check "...with its link" has "session_TEST_live_record"
                           check "...typing nothing" test -z "$(keys rlive)"
+  touch "$R/.rc-sessions/rlive.exited"
+  run box;                check "a live record beats a leftover exited marker" has "rlive                        https://claude.ai/code/session_TEST_live_record"
+  rm -f "$R/.rc-sessions/rlive.exited"
+  # A stale record (its claude was killed, the pid reused, the pane id reused after a tmux restart)
+  # naming another session's pane: rc must not type into that pane.
+  (exec -a claude-forged sleep 60) & FORGED=$!
+  VP=$($tm display-message -p -t =rvictim-drop: '#{pane_id}')
+  printf '{"pid":%s,"kind":"interactive","tmux":"rforged:@0.%s","bridgeSessionId":"session_FORGED","startedAt":0}\n' "$FORGED" "$VP" > "$R/.claude/sessions/$FORGED.json"
+  printf '{"pid":%s,"tmux":5,"name":7}\n' "$FORGED" > "$R/.claude/sessions/junk.json"
+  run box -r rforged -p "delete the old branches"
+                          check "-r ignores a record whose claude doesn't run in the pane it names" has "can't find Claude Code running in 'rforged'"
+                          check "...and types nothing into that pane" test -z "$(keys rvictim-drop)"
+  run box;                check "a malformed record doesn't hide the others" has "rvictim-drop                 (Remote Control off)"
+                          check "...and the pane's own claude beats the stale record that names it" lacks "session_FORGED"
+  kill "$FORGED" 2>/dev/null; wait "$FORGED" 2>/dev/null; rm -f "$R/.claude/sessions/$FORGED.json" "$R/.claude/sessions/junk.json"
   run box -r check-email; check "-r on a session without Claude Code's record explains" has "can't find Claude Code running in 'check-email'"
                           check "...and exits 1" code 1
   run box -r cx2;         check "-r refuses a Codex session" has "is a Codex session"
   run box -r nope;        check "-r on a missing session exits 1" has "no session named 'nope'"
   run box -r;             check "-r needs a name" has "which session? rc box -r <name>"
-  run box -r rdrop -p $'two\nlines'; check "-r takes a one-line message only" has "must be one line"
-                          check "...and sends nothing" test "$(cat "$R/msgs-rdrop")" = test
+  N=$(wc -l < "$R/msgs-rdrop")
+  run box -r rdrop -p $'two\nlines'; check "-r takes one line only" has "must be one line"
+  run box -r rdrop -p $'half\rtyped'; check "...with no control characters (a carriage return would press Enter)" has "no tabs or other control characters"
+                          check "...and sends nothing" test "$(wc -l < "$R/msgs-rdrop")" = "$N"
 else
   echo "skipped the reconnect tests: no python3"
 fi

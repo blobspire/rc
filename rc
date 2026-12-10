@@ -270,13 +270,47 @@ PY
 }
 
 # Claude Code sessions running in tmux, from Claude Code's own records (~/.claude/sessions/<pid>.json,
-# which name the tmux pane and the Remote Control session). One line per tmux session:
+# which name the tmux pane and the Remote Control session). A record counts only when tmux agrees:
+# its pane exists here and that claude process runs under the pane. One line per tmux session:
 #   <tmux session> TAB <pane id> TAB <remote control id, - when off, ? when unknown> TAB <its name>
 # The name is the one set with /rename, else the --remote-control argument, else empty.
 cc_sessions() {
   command -v python3 >/dev/null 2>&1 || return 0
   python3 - "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions" <<'PY' 2>/dev/null
 import glob, json, os, re, subprocess, sys
+
+def run(*cmd):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+        return r.stdout if r.returncode == 0 else None
+    except Exception:
+        return None
+
+def parent(p):
+    try:
+        with open("/proc/%d/stat" % p) as fh:
+            return int(fh.read().rsplit(")", 1)[1].split()[1])
+    except Exception:
+        out = (run("ps", "-o", "ppid=", "-p", str(p)) or "").strip()
+        return int(out) if out.isdigit() else 0
+
+def under(top, p):
+    for _ in range(64):
+        if p == top:
+            return True
+        if p <= 1:
+            return False
+        p = parent(p)
+    return False
+
+def args_of(pid):
+    try:
+        with open("/proc/%d/cmdline" % pid, "rb") as fh:
+            return fh.read().decode("utf-8", "replace").split("\0")
+    except Exception:
+        return (run("ps", "-o", "args=", "-p", str(pid)) or "").split()
+
+clean = lambda s: re.sub(r"[\x00-\x1f\x7f]", " ", s).strip()
 best = {}
 for f in glob.glob(os.path.join(sys.argv[1], "*.json")):
     try:
@@ -284,53 +318,57 @@ for f in glob.glob(os.path.join(sys.argv[1], "*.json")):
             d = json.load(fh)
         pid = int(d["pid"])
         os.kill(pid, 0)
+        t = d.get("tmux")
+        if not isinstance(t, str) or ":@" not in t or d.get("kind", "interactive") != "interactive":
+            continue
+        args = args_of(pid)
+        if not any("claude" in a.lower() for a in args):
+            continue  # the record outlived its process and the pid now belongs to something else
+        pane = t.rsplit(".", 1)[-1]
+        where = (run("tmux", "display-message", "-p", "-t", pane, "#{session_name}\t#{pane_pid}")
+                 or "").rstrip("\n").split("\t")
+        if len(where) != 2 or not where[1].isdigit() or not under(int(where[1]), pid):
+            continue  # tmux doesn't agree that this claude runs in that pane (a stale record)
+        sess = where[0]
+        started = d.get("startedAt")
+        started = started if isinstance(started, (int, float)) else 0
+        if sess in best and best[sess][0] <= started:
+            continue  # a claude started from inside the session; the session's own one is older
+        name = d.get("name") if d.get("nameSource") == "user" and isinstance(d.get("name"), str) else ""
+        for i, a in enumerate(args):
+            if name:
+                break
+            if a == "--remote-control" and i + 1 < len(args) and not args[i + 1].startswith("-"):
+                name = args[i + 1]
+            elif a.startswith("--remote-control="):
+                name = a.split("=", 1)[1]
+        b = d.get("bridgeSessionId")
+        ok = isinstance(b, str) and re.fullmatch(r"session_[A-Za-z0-9_]+", b)
+        bridge = "-" if b is None else (b if ok else "?")
+        best[sess] = (started, "\t".join([clean(sess), pane, bridge, clean(name)]))
     except Exception:
         continue
-    t = d.get("tmux") or ""
-    if ":@" not in t or d.get("kind", "interactive") != "interactive":
-        continue
-    try:
-        with open("/proc/%d/cmdline" % pid, "rb") as fh:
-            args = fh.read().decode("utf-8", "replace").split("\0")
-    except Exception:
-        try:
-            args = subprocess.run(["ps", "-o", "args=", "-p", str(pid)],
-                                  capture_output=True, text=True).stdout.split()
-        except Exception:
-            args = []
-    if not any("claude" in a.lower() for a in args):
-        continue  # the record outlived its process and the pid now belongs to something else
-    sess, pane = t.split(":@", 1)[0], t.rsplit(".", 1)[-1]
-    started = d.get("startedAt") or 0
-    if sess in best and best[sess][0] <= started:
-        continue  # a claude started from inside the session; the session's own one is older
-    name = d.get("name") if d.get("nameSource") == "user" else ""
-    for i, a in enumerate(args):
-        if name:
-            break
-        if a == "--remote-control" and i + 1 < len(args) and not args[i + 1].startswith("-"):
-            name = args[i + 1]
-        elif a.startswith("--remote-control="):
-            name = a.split("=", 1)[1]
-    b = d.get("bridgeSessionId")
-    bridge = "-" if b is None else (b if re.fullmatch(r"session_[A-Za-z0-9_]+", str(b)) else "?")
-    best[sess] = (started, "\t".join([sess, pane, bridge, re.sub(r"\s", " ", name or "")]))
 for _, line in best.values():
     print(line)
 PY
 }
 
 # What's in a Claude Code pane's input box: "ready" (empty, or only the dimmed suggestion Claude
-# Code offers), "text <what's typed>", "dialog" (a menu or question has the keyboard), or "nobox".
+# Code offers), "text <what's typed>", "mixed <what's typed>" (dimmed text before or among it,
+# which a suggestion never is), "dialog" (a menu or question has the keyboard), "copymode", or
+# "nobox".
 cc_input() {
   python3 - "$1" <<'PY' 2>/dev/null || echo nobox
 import re, subprocess, sys
-raw = subprocess.run(["tmux", "capture-pane", "-e", "-p", "-t", sys.argv[1]],
-                     capture_output=True, text=True, errors="replace").stdout.split("\n")
+def tmux(*a):
+    return subprocess.run(("tmux",) + a, capture_output=True, text=True, errors="replace").stdout
+if tmux("display-message", "-p", "-t", sys.argv[1], "#{pane_in_mode}").strip() not in ("", "0"):
+    sys.exit(print("copymode"))
+raw = tmux("capture-pane", "-e", "-p", "-t", sys.argv[1]).split("\n")
 ESC = re.compile(r"\x1b\[([0-9;:]*)([A-Za-z])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b.")
-def cells(line):
-    """(character, dimmed) for each character drawn on the line."""
-    out, dim, pos = [], False, 0
+rows, dim = [], False  # (character, dimmed) per row; tmux doesn't repeat attributes on a new row
+for line in raw:
+    out, pos = [], 0
     for m in ESC.finditer(line):
         out += [(c, dim) for c in line[pos:m.start()]]
         pos = m.end()
@@ -346,48 +384,71 @@ def cells(line):
             elif ps[i] == "2":
                 dim = True
             i += 1
-    return out + [(c, dim) for c in line[pos:]]
-plain = ["".join(c for c, _ in cells(l)) for l in raw]
-screen = "\n".join(plain).lower()  # a menu or question on screen has the keyboard, box or not
-if any(h in screen for h in ("esc to cancel", "esc to close", "esc to exit", "esc to go back",
-                             "enter to select", "enter to confirm", "to navigate")):
-    sys.exit(print("dialog"))
+    rows.append(out + [(c, dim) for c in line[pos:]])
+plain = ["".join(c for c, _ in r) for r in rows]
 rule = lambda s: s.startswith("\u2500")
 box = None
 for i in range(len(plain) - 1, 0, -1):  # the input box: a rule, the prompt line (maybe wrapped), a rule
     if plain[i].startswith("\u276f") and rule(plain[i - 1]):
-        j = next((j for j in range(i + 1, min(i + 14, len(plain))) if rule(plain[j])), None)
+        j = next((j for j in range(i + 1, min(i + 40, len(plain))) if rule(plain[j])), None)
         if j:
             box = (i, j)
             break
+# A menu or question shows its keys hint right above the box, below it, or in place of it. Text
+# higher up is the conversation, which may well mention such keys.
+near = plain[max(0, box[0] - 3):box[0] - 1] + plain[box[1] + 1:] if box else plain[-25:]
+if any(h in "\n".join(near).lower() for h in ("esc to cancel", "esc to close", "esc to exit",
+       "esc to go back", "enter to select", "enter to confirm", "to navigate")):
+    sys.exit(print("dialog"))
 if not box:
     sys.exit(print("nobox"))
 i, j = box
-typed = []
+cells = []
 for k in range(i, j):
-    cs = cells(raw[k])
+    cs = rows[k]
     if k == i:
         cs = cs[[c for c, _ in cs].index("\u276f") + 1:]
         cs = cs[1:] if cs and cs[0][0] in " \u00a0" else cs
-    typed.append("".join(c for c, d in cs if not d).replace("\u00a0", " ").strip())
-t = " ".join(s for s in typed if s)
-print("text " + t if t else "ready")
+    cells += [(" ", False)] + cs
+typed = re.sub(r"\s+", " ", "".join(c for c, d in cells if not d).replace("\u00a0", " ")).strip()
+seen = [k for k, (c, d) in enumerate(cells) if not d and not c.isspace() and c != "\u00a0"]
+mixed = bool(seen) and any(d and not c.isspace() for c, d in cells[:seen[-1]])
+print(("mixed " if mixed else "text ") + typed if typed else "ready")
 PY
 }
 
-# Type one line into a Claude Code pane, check it landed in the input box, then press Enter.
-# On a mismatch it deletes what it typed and prints "error typo <what the box shows>".
+# Type one line into a Claude Code pane and press Enter only once the input box shows exactly that.
+# Otherwise it doesn't press Enter, and prints "error typo <what it did> <what the box shows>":
+# "cleared" when the box held only the start of the line (so rc deleted it), "left" when the box
+# held something else (rc doesn't delete what it can't tell is its own), "unread" when it couldn't
+# read the box at all.
 cc_type() {
-  local p=$1 want=$2 got n=0
-  tmux send-keys -t "$p" -l -- "$want"
-  sleep 1
-  got=$(cc_input "$p")
-  case $got in text\ *) got=${got#text } ;; *) got="" ;; esac
-  if [ "$(printf '%s' "$got" | tr -d '[:space:]')" != "$(printf '%s' "$want" | tr -d '[:space:]')" ]; then
-    while [ $n -lt ${#got} ]; do tmux send-keys -t "$p" BSpace; n=$((n + 1)); done
-    echo "error typo $got"; return 1
-  fi
-  tmux send-keys -t "$p" Enter
+  local p=$1 want=$2 keys=$2 got="" prev="" same=0 i=0 n=0 shown w s
+  case $keys in *\;) keys="${keys%;}\\;" ;; esac  # a final ; would end tmux's command
+  tmux send-keys -t "$p" -l -- "$keys" 2>/dev/null
+  w=$(printf '%s' "$want" | tr -d '[:space:]')
+  while [ $i -lt 20 ]; do  # wait until the box shows the line, or stops changing (up to ~6 s)
+    sleep 0.3; i=$((i + 1))
+    got=$(cc_input "$p")
+    case $got in text\ *) [ "$(printf '%s' "${got#text }" | tr -d '[:space:]')" = "$w" ] && break ;; esac
+    if [ "$got" = "$prev" ]; then same=$((same + 1)); [ $same -lt 3 ] || break; else same=0; fi
+    prev=$got
+  done
+  case $got in
+    text\ *)
+      shown=${got#text }
+      s=$(printf '%s' "$shown" | tr -d '[:space:]')
+      if [ "$s" = "$w" ]; then tmux send-keys -t "$p" Enter; return 0; fi
+      case $w in
+        "$s"*)
+          while [ $n -lt ${#shown} ]; do tmux send-keys -t "$p" BSpace; n=$((n + 1)); done
+          echo "error typo cleared $shown" ;;
+        *) echo "error typo left $shown" ;;
+      esac ;;
+    mixed\ *) echo "error typo left ${got#mixed }" ;;
+    *) case $got in ready) echo "error typo missing" ;; *) echo "error typo unread $got" ;; esac ;;
+  esac
+  return 1
 }
 
 case $op in
@@ -399,7 +460,7 @@ ls)
   printf '%s\n' "$names" | while IFS= read -r n; do
     a=$(cat "$S/$n.agent" 2>/dev/null)
     b=$(printf '%s\n' "$info" | awk -F'\t' -v n="$n" '$1 == n { print $3; exit }')
-    [ ! -f "$S/$n.exited" ] || a=exited
+    if [ -z "$b" ] && [ -f "$S/$n.exited" ]; then a=exited; fi  # a live record beats the marker
     case $a in
       exited) u="(exited; its last screen: rc -s)" ;;
       "codex local") u="Codex, no remote control: attach to use it" ;;
@@ -433,7 +494,7 @@ reconnect)
     st=$(cc_input "$p")
     case $st in
       ready) ;;
-      text\ *) echo "warn draft ${st#text }"; return 0 ;;
+      text\ *|mixed\ *) echo "warn draft ${st#* }"; return 0 ;;
       *) echo "warn $st"; return 0 ;;
     esac
     cc_type "$p" "/remote-control $rcname" || return 0
@@ -441,7 +502,7 @@ reconnect)
     while [ "$i" -lt "$wait" ]; do
       sleep 1; i=$((i + 1))
       b=$(cc_sessions | awk -F'\t' -v n="$name" '$1 == n { print $3; exit }')
-      [ "$b" = - ] || break
+      case $b in ""|-) ;; *) break ;; esac  # no record for a moment: Claude Code is rewriting it
       case $(tmux capture-pane -p -J -S -20 -t "$p" 2>/dev/null) in
         *"Remote Control requires"*|*"Remote Control is disabled"*|*"Remote Control isn't enabled"*|\
         *"Remote Control was turned off"*|*"Remote Control is only available"*) b=rc; break ;;
@@ -449,23 +510,23 @@ reconnect)
     done
     case $b in
       session_*) echo "url https://claude.ai/code/$b" ;;
+      "?") u=$(url_of "$name"); echo "url${u:+ $u}" ;;  # an id rc doesn't know: the link on screen
       rc) echo "warn rc" ;;
-      *) echo "warn nourl" ;;
+      *) echo "warn nourl $i" ;;
     esac
-    case $b in session_*) ;; *)
+    case $b in session_*|"?") ;; *)
       tmux capture-pane -p -J -S -40 -t "$p" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 12 | sed 's/^/pane /'
       return 0 ;;
     esac
-  elif [ "$b" = "?" ]; then
-    echo "connected"
   else
-    echo "connected https://claude.ai/code/$b"
+    [ "$b" != "?" ] || b=""
+    echo "connected${b:+ https://claude.ai/code/$b}"
   fi
   [ -n "$msg" ] || return 0
   st=$(cc_input "$p")
   case $st in
     ready) if r=$(cc_type "$p" "$msg"); then echo "sent"; else echo "msgwarn ${r#error }"; fi ;;
-    text\ *) echo "msgwarn draft ${st#text }" ;;
+    text\ *|mixed\ *) echo "msgwarn draft ${st#* }" ;;
     *) echo "msgwarn $st" ;;
   esac
   ;;
@@ -692,6 +753,16 @@ show_session() {
   printf '%s\n' "$out" | sed 's/^/  /'
 }
 
+# Why typing didn't go through, from cc_type's "<what it did> <what the box showed>".
+typo_msg() {
+  case $1 in
+    cleared\ *) printf "%s" "its input box showed '${1#cleared }' instead of what rc typed, so rc didn't press Enter and deleted what it typed." ;;
+    left\ *) printf "%s" "its input box showed '${1#left }', not just what rc typed, so rc didn't press Enter and left that text there." ;;
+    missing) printf "%s" "what rc typed didn't show up in its input box, so rc didn't press Enter." ;;
+    *) printf "%s" "rc couldn't read its input box after typing, so it didn't press Enter; what it typed may still be there." ;;
+  esac
+}
+
 # Bring back Remote Control in a running Claude Code session (it drops when the computer's Claude
 # login changes), under the session's own name; optionally send it a message afterwards.
 reconnect_session() {
@@ -722,7 +793,7 @@ EOF
     codex) die "'$name' on $C is a Codex session; only Claude Code sessions use Remote Control" ;;
     nopython) die "reconnecting needs python3 on $C (rc reads Claude Code's records of its sessions with it)" ;;
     noclaude) die "rc can't find Claude Code running in '$name' on $C. Look at its screen: rc $C -s $name" ;;
-    typo\ *) die "what rc typed into '$name' didn't show up in its input box (it shows: '${err#typo }'), so rc deleted it and stopped. Attach to look: rc $C $name" ;;
+    typo\ *) die "didn't reconnect '$name' on $C: $(typo_msg "${err#typo }") Attach to look: rc $C $name" ;;
     *) die "couldn't reconnect '$name' on $C: $err" ;;
   esac
   case $warning in
@@ -737,11 +808,14 @@ EOF
     nobox)
       say "rc couldn't find the input box on the screen of '$name', so it didn't type anything. Look at it: rc $C -s $name"
       return 2 ;;
+    copymode)
+      say "'$name' on $C is scrolled back in tmux's copy mode, so rc didn't type into it. Press q in it (attach: rc $C $name), then run this again."
+      return 2 ;;
     rc)
       say "Remote Control isn't available for the Claude login on $C. The screen of '$name':"
       printf '%s' "$screen" >&2; return 1 ;;
     *)
-      say "No Remote Control link for '$name' after ${WAIT_SECS}s. Its screen (attach to look: rc $C $name):"
+      say "No Remote Control link for '$name' after $(printf '%s' "${warning#nourl}" | tr -d ' ')s. Its screen (attach to look: rc $C $name):"
       printf '%s' "$screen" >&2; return 1 ;;
   esac
   if [ $connected = 1 ]; then echo "'$name' on $C already has Remote Control, as '$as'."
@@ -752,7 +826,8 @@ EOF
     case $msgwarn in
       draft\ *) say "Your message was NOT sent: its input box has text in it ('${msgwarn#draft }')." ;;
       dialog) say "Your message was NOT sent: it's showing a menu or question. Attach to answer it: rc $C $name" ;;
-      typo\ *) say "Your message was NOT sent: what rc typed didn't show up in its input box, so rc deleted it. Attach to look: rc $C $name" ;;
+      typo\ *) say "Your message was NOT sent: $(typo_msg "${msgwarn#typo }") Attach to look: rc $C $name" ;;
+      copymode) say "Your message was NOT sent: it's scrolled back in tmux's copy mode. Press q in it (attach: rc $C $name)." ;;
       *) say "Your message was NOT sent: rc couldn't find its input box. Look at it: rc $C -s $name" ;;
     esac
     return 2
@@ -1027,7 +1102,10 @@ ls_all() {
       [ -f "$f" ] || continue
       c=${f##*/}
       echo "$c:"
-      if [ -f "$tmp/$c" ]; then sed 's/^/  /' "$tmp/$c"; else echo "  (couldn't read its settings)"; fi
+      if [ -f "$tmp/$c" ]; then
+        sed 's/^/  /' "$tmp/$c"
+        ! grep -qF "(Remote Control off)" "$tmp/$c" || echo "  Reconnect one with: rc $c -r <name>"
+      else echo "  (couldn't read its settings)"; fi
     done
   fi
   rm -rf "$tmp"
@@ -1207,7 +1285,7 @@ main() {
     [ "$name" = "$trimmed" ] || say "note: using session name '$name'"
     if [ "$mode" = reconnect ]; then
       [ -n "$name" ] || die "which session? rc $C -r <name>"
-      case $prompt in *$'\n'*) die "the message for -r must be one line (it's typed into the session)" ;; esac
+      case $prompt in *[[:cntrl:]]*) die "the message for -r must be one line of plain text, with no tabs or other control characters (it's typed into the session as keys)" ;; esac
       net_up; reconnect_session "$name" "$have_prompt" "$prompt"; return
     fi
     if [ "$mode" = kill ]; then

@@ -97,12 +97,17 @@ Claude app goes offline. The sessions keep running, background jobs included. `r
 them `(Remote Control off)`, and `rc devbox -r work` brings one back under the new login, with the
 session's own name (the one set with `/rename`, else the one it started with). Its control URL is
 new. `-p "<message>"` then sends it a one-line message, which also puts it back at the top of
-the app's list.
+the app's list. The message is typed as if you typed it, so one starting with `/` runs that
+command and one starting with `!` runs a shell command; tabs and other control characters are
+refused.
 
-rc types `/remote-control <name>` into the session for you, so it first checks the session's
-input box: it won't type over text you left there (Claude Code's dimmed suggestion doesn't
-count), or while a menu or question is open. rc reads Claude Code's own records of its sessions
-(`~/.claude/sessions`) to find them, which needs python3 on that computer.
+rc types into the session for you, so it checks the input box first and presses Enter only once
+the box shows exactly what it typed. It won't type over text you left there (Claude Code's dimmed
+suggestion doesn't count), while a menu or question is open, or while the pane is scrolled back in
+tmux's copy mode: it exits 2 and says why. If the box shows something else after typing, rc
+doesn't press Enter; it deletes what it typed only when it can tell the text is its own. rc
+finds sessions through Claude Code's own records of them (`~/.claude/sessions`), trusting a record
+only when tmux agrees that its claude runs in that pane. This needs python3 on that computer.
 
 ### Projects
 
@@ -249,9 +254,9 @@ settings that turn Remote Control off, then starts and stops a test session.
 
 `rc devbox work` runs one short script over SSH. On devbox it writes `~/.rc-sessions/work.sh`,
 which runs `claude --remote-control work` in the start folder, and starts it in a tmux session
-named `work`. Then it reads the session's screen until the control URL appears; the list takes
-each Claude Code session's current link from Claude Code's records instead, so a link that has
-gone stale doesn't show. Session names
+named `work`. Then it reads the session's screen until the control URL appears. With python3 on
+that computer, the list takes each Claude Code session's current link from Claude Code's records
+instead, so a link that has gone stale doesn't show. Session names
 match exactly, so `rc devbox -k lab` never stops `lab-2`. Nothing runs on the other computer
 between commands except your sessions.
 
