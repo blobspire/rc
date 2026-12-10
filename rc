@@ -34,6 +34,9 @@ rc: start Claude Code (or Codex) Remote Control sessions on your other computers
   rc <computer>                     list sessions there, with their control URLs
   rc <computer> -s <name>           show the end of a session's screen (what Claude last said)
   rc <computer> -k <name>           stop session <name>
+  rc <computer> -r <name>           reconnect a running session's Remote Control (after the Claude
+                                    login on that computer changed); -p "<message>" then sends it a
+                                    message, so it shows up again in the Claude app
   rc ls                             list sessions on every computer you've used
   rc doctor <computer> [--codex]    check a computer end to end and explain any fixes
 
@@ -266,20 +269,205 @@ for db in sorted(glob.glob(os.path.join(sys.argv[1], "logs_*.sqlite")), reverse=
 PY
 }
 
+# Claude Code sessions running in tmux, from Claude Code's own records (~/.claude/sessions/<pid>.json,
+# which name the tmux pane and the Remote Control session). One line per tmux session:
+#   <tmux session> TAB <pane id> TAB <remote control id, - when off, ? when unknown> TAB <its name>
+# The name is the one set with /rename, else the --remote-control argument, else empty.
+cc_sessions() {
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 - "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions" <<'PY' 2>/dev/null
+import glob, json, os, re, subprocess, sys
+best = {}
+for f in glob.glob(os.path.join(sys.argv[1], "*.json")):
+    try:
+        with open(f) as fh:
+            d = json.load(fh)
+        pid = int(d["pid"])
+        os.kill(pid, 0)
+    except Exception:
+        continue
+    t = d.get("tmux") or ""
+    if ":@" not in t or d.get("kind", "interactive") != "interactive":
+        continue
+    try:
+        with open("/proc/%d/cmdline" % pid, "rb") as fh:
+            args = fh.read().decode("utf-8", "replace").split("\0")
+    except Exception:
+        try:
+            args = subprocess.run(["ps", "-o", "args=", "-p", str(pid)],
+                                  capture_output=True, text=True).stdout.split()
+        except Exception:
+            args = []
+    if not any("claude" in a.lower() for a in args):
+        continue  # the record outlived its process and the pid now belongs to something else
+    sess, pane = t.split(":@", 1)[0], t.rsplit(".", 1)[-1]
+    started = d.get("startedAt") or 0
+    if sess in best and best[sess][0] <= started:
+        continue  # a claude started from inside the session; the session's own one is older
+    name = d.get("name") if d.get("nameSource") == "user" else ""
+    for i, a in enumerate(args):
+        if name:
+            break
+        if a == "--remote-control" and i + 1 < len(args) and not args[i + 1].startswith("-"):
+            name = args[i + 1]
+        elif a.startswith("--remote-control="):
+            name = a.split("=", 1)[1]
+    b = d.get("bridgeSessionId")
+    bridge = "-" if b is None else (b if re.fullmatch(r"session_[A-Za-z0-9_]+", str(b)) else "?")
+    best[sess] = (started, "\t".join([sess, pane, bridge, re.sub(r"\s", " ", name or "")]))
+for _, line in best.values():
+    print(line)
+PY
+}
+
+# What's in a Claude Code pane's input box: "ready" (empty, or only the dimmed suggestion Claude
+# Code offers), "text <what's typed>", "dialog" (a menu or question has the keyboard), or "nobox".
+cc_input() {
+  python3 - "$1" <<'PY' 2>/dev/null || echo nobox
+import re, subprocess, sys
+raw = subprocess.run(["tmux", "capture-pane", "-e", "-p", "-t", sys.argv[1]],
+                     capture_output=True, text=True, errors="replace").stdout.split("\n")
+ESC = re.compile(r"\x1b\[([0-9;:]*)([A-Za-z])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b.")
+def cells(line):
+    """(character, dimmed) for each character drawn on the line."""
+    out, dim, pos = [], False, 0
+    for m in ESC.finditer(line):
+        out += [(c, dim) for c in line[pos:m.start()]]
+        pos = m.end()
+        if m.group(2) != "m":
+            continue
+        ps, i = (m.group(1) or "0").replace(":", ";").split(";"), 0
+        while i < len(ps):
+            if ps[i] in ("38", "48", "58"):  # a colour: 38;5;n or 38;2;r;g;b
+                i += 3 if i + 1 < len(ps) and ps[i + 1] == "5" else 5
+                continue
+            if ps[i] in ("", "0", "22"):
+                dim = False
+            elif ps[i] == "2":
+                dim = True
+            i += 1
+    return out + [(c, dim) for c in line[pos:]]
+plain = ["".join(c for c, _ in cells(l)) for l in raw]
+screen = "\n".join(plain).lower()  # a menu or question on screen has the keyboard, box or not
+if any(h in screen for h in ("esc to cancel", "esc to close", "esc to exit", "esc to go back",
+                             "enter to select", "enter to confirm", "to navigate")):
+    sys.exit(print("dialog"))
+rule = lambda s: s.startswith("\u2500")
+box = None
+for i in range(len(plain) - 1, 0, -1):  # the input box: a rule, the prompt line (maybe wrapped), a rule
+    if plain[i].startswith("\u276f") and rule(plain[i - 1]):
+        j = next((j for j in range(i + 1, min(i + 14, len(plain))) if rule(plain[j])), None)
+        if j:
+            box = (i, j)
+            break
+if not box:
+    sys.exit(print("nobox"))
+i, j = box
+typed = []
+for k in range(i, j):
+    cs = cells(raw[k])
+    if k == i:
+        cs = cs[[c for c, _ in cs].index("\u276f") + 1:]
+        cs = cs[1:] if cs and cs[0][0] in " \u00a0" else cs
+    typed.append("".join(c for c, d in cs if not d).replace("\u00a0", " ").strip())
+t = " ".join(s for s in typed if s)
+print("text " + t if t else "ready")
+PY
+}
+
+# Type one line into a Claude Code pane, check it landed in the input box, then press Enter.
+# On a mismatch it deletes what it typed and prints "error typo <what the box shows>".
+cc_type() {
+  local p=$1 want=$2 got n=0
+  tmux send-keys -t "$p" -l -- "$want"
+  sleep 1
+  got=$(cc_input "$p")
+  case $got in text\ *) got=${got#text } ;; *) got="" ;; esac
+  if [ "$(printf '%s' "$got" | tr -d '[:space:]')" != "$(printf '%s' "$want" | tr -d '[:space:]')" ]; then
+    while [ $n -lt ${#got} ]; do tmux send-keys -t "$p" BSpace; n=$((n + 1)); done
+    echo "error typo $got"; return 1
+  fi
+  tmux send-keys -t "$p" Enter
+}
+
 case $op in
 ls)
   has_tmux || { echo "(tmux isn't installed)"; return 0; }
   names=$(tmux list-sessions -F '#{session_name}' 2>/dev/null)
   [ -n "$names" ] || { echo "(no sessions)"; return 0; }
+  info=$(cc_sessions)
   printf '%s\n' "$names" | while IFS= read -r n; do
     a=$(cat "$S/$n.agent" 2>/dev/null)
+    b=$(printf '%s\n' "$info" | awk -F'\t' -v n="$n" '$1 == n { print $3; exit }')
+    [ ! -f "$S/$n.exited" ] || a=exited
     case $a in
+      exited) u="(exited; its last screen: rc -s)" ;;
       "codex local") u="Codex, no remote control: attach to use it" ;;
       codex*) u="Codex: in the Codex app${a#codex}" ;;
-      *) u=$(url_of "$n"); u=${u:-(no control URL on screen)} ;;
+      *)
+        case $b in
+          -) u="(Remote Control off)" ;;
+          session_*) u="https://claude.ai/code/$b" ;;
+          *) u=$(url_of "$n"); u=${u:-(no control URL on screen)} ;;
+        esac ;;
     esac
     printf '%-28s %s\n' "$n" "$u"
   done
+  ;;
+reconnect)
+  name=$1 wait=$2 mb64=$3
+  has_tmux && alive "$name" || { echo "missing"; return 0; }
+  case $(cat "$S/$name.agent" 2>/dev/null) in codex*) echo "error codex"; return 0 ;; esac
+  command -v python3 >/dev/null 2>&1 || { echo "error nopython"; return 0; }
+  msg=""
+  if [ -n "$mb64" ]; then
+    msg=$(printf '%s' "$mb64" | base64 -d 2>/dev/null) || msg=$(printf '%s' "$mb64" | base64 -D) ||
+      { echo "error couldn't decode the message"; return 0; }
+  fi
+  info=$(cc_sessions | awk -F'\t' -v n="$name" '$1 == n { print; exit }')
+  [ -n "$info" ] || { echo "error noclaude"; return 0; }
+  p=$(printf '%s' "$info" | cut -f2) b=$(printf '%s' "$info" | cut -f3) rcname=$(printf '%s' "$info" | cut -f4)
+  [ -n "$rcname" ] || rcname=$name
+  echo "as $rcname"
+  if [ "$b" = - ]; then
+    st=$(cc_input "$p")
+    case $st in
+      ready) ;;
+      text\ *) echo "warn draft ${st#text }"; return 0 ;;
+      *) echo "warn $st"; return 0 ;;
+    esac
+    cc_type "$p" "/remote-control $rcname" || return 0
+    i=0
+    while [ "$i" -lt "$wait" ]; do
+      sleep 1; i=$((i + 1))
+      b=$(cc_sessions | awk -F'\t' -v n="$name" '$1 == n { print $3; exit }')
+      [ "$b" = - ] || break
+      case $(tmux capture-pane -p -J -S -20 -t "$p" 2>/dev/null) in
+        *"Remote Control requires"*|*"Remote Control is disabled"*|*"Remote Control isn't enabled"*|\
+        *"Remote Control was turned off"*|*"Remote Control is only available"*) b=rc; break ;;
+      esac
+    done
+    case $b in
+      session_*) echo "url https://claude.ai/code/$b" ;;
+      rc) echo "warn rc" ;;
+      *) echo "warn nourl" ;;
+    esac
+    case $b in session_*) ;; *)
+      tmux capture-pane -p -J -S -40 -t "$p" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 12 | sed 's/^/pane /'
+      return 0 ;;
+    esac
+  elif [ "$b" = "?" ]; then
+    echo "connected"
+  else
+    echo "connected https://claude.ai/code/$b"
+  fi
+  [ -n "$msg" ] || return 0
+  st=$(cc_input "$p")
+  case $st in
+    ready) if r=$(cc_type "$p" "$msg"); then echo "sent"; else echo "msgwarn ${r#error }"; fi ;;
+    text\ *) echo "msgwarn draft ${st#text }" ;;
+    *) echo "msgwarn $st" ;;
+  esac
   ;;
 show)
   has_tmux && alive "$1" || return 3
@@ -490,6 +678,9 @@ list_sessions() {
   out=$(remote ls) || die "lost the SSH connection to $C"
   echo "$C:"
   printf '%s\n' "$out" | sed 's/^/  /'
+  case $out in
+    *"(Remote Control off)"*) echo "Reconnect one with: rc $C -r <name>  (it keeps running; only its Remote Control link is new)" ;;
+  esac
 }
 
 show_session() {
@@ -499,6 +690,74 @@ show_session() {
   [ $code = 0 ] || die "lost the SSH connection to $C"
   echo "$C / $1 (end of its screen):"
   printf '%s\n' "$out" | sed 's/^/  /'
+}
+
+# Bring back Remote Control in a running Claude Code session (it drops when the computer's Claude
+# login changes), under the session's own name; optionally send it a message afterwards.
+reconnect_session() {
+  local name=$1 have_prompt=$2 prompt=$3 mb64="" out line kind rest
+  local as="" url="" connected=0 warning="" msgwarn="" sent=0 err="" screen=""
+  [ "$have_prompt" = 1 ] && mb64=$(printf '%s' "$prompt" | base64 | tr -d '\n')
+  out=$(remote reconnect "$name" "$WAIT_SECS" "$mb64") || die "lost the SSH connection to $C"
+  while IFS= read -r line; do
+    kind=${line%% *}; rest=${line#* }
+    [ "$rest" != "$line" ] || rest=""
+    case $kind in
+      missing) die "no session named '$name' on $C (names must match exactly; list them with: rc $C)" ;;
+      as) as=$rest ;;
+      url) url=$rest ;;
+      connected) connected=1; url=$rest ;;
+      sent) sent=1 ;;
+      warn) warning=$rest ;;
+      msgwarn) msgwarn=$rest ;;
+      pane) screen="$screen    $rest
+" ;;
+      error) err=$rest ;;
+    esac
+  done <<EOF
+$out
+EOF
+  case $err in
+    "") ;;
+    codex) die "'$name' on $C is a Codex session; only Claude Code sessions use Remote Control" ;;
+    nopython) die "reconnecting needs python3 on $C (rc reads Claude Code's records of its sessions with it)" ;;
+    noclaude) die "rc can't find Claude Code running in '$name' on $C. Look at its screen: rc $C -s $name" ;;
+    typo\ *) die "what rc typed into '$name' didn't show up in its input box (it shows: '${err#typo }'), so rc deleted it and stopped. Attach to look: rc $C $name" ;;
+    *) die "couldn't reconnect '$name' on $C: $err" ;;
+  esac
+  case $warning in
+    "") ;;
+    draft\ *)
+      say "'$name' on $C has text in its input box: '${warning#draft }'"
+      say "rc didn't type over it. Send or clear it in the session (attach: rc $C $name), then run this again."
+      return 2 ;;
+    dialog)
+      say "'$name' on $C is showing a menu or question, so rc didn't type into it. Answer it (attach: rc $C $name), then run this again."
+      return 2 ;;
+    nobox)
+      say "rc couldn't find the input box on the screen of '$name', so it didn't type anything. Look at it: rc $C -s $name"
+      return 2 ;;
+    rc)
+      say "Remote Control isn't available for the Claude login on $C. The screen of '$name':"
+      printf '%s' "$screen" >&2; return 1 ;;
+    *)
+      say "No Remote Control link for '$name' after ${WAIT_SECS}s. Its screen (attach to look: rc $C $name):"
+      printf '%s' "$screen" >&2; return 1 ;;
+  esac
+  if [ $connected = 1 ]; then echo "'$name' on $C already has Remote Control, as '$as'."
+  else echo "Reconnected '$name' on $C as '$as'."; fi
+  [ -z "$url" ] || echo "Control URL: $url"
+  if [ $sent = 1 ]; then echo "Sent it: $prompt"
+  elif [ "$have_prompt" = 1 ]; then
+    case $msgwarn in
+      draft\ *) say "Your message was NOT sent: its input box has text in it ('${msgwarn#draft }')." ;;
+      dialog) say "Your message was NOT sent: it's showing a menu or question. Attach to answer it: rc $C $name" ;;
+      typo\ *) say "Your message was NOT sent: what rc typed didn't show up in its input box, so rc deleted it. Attach to look: rc $C $name" ;;
+      *) say "Your message was NOT sent: rc couldn't find its input box. Look at it: rc $C -s $name" ;;
+    esac
+    return 2
+  fi
+  return 0
 }
 
 kill_session() {
@@ -918,6 +1177,7 @@ main() {
       -d|--detach) mode="detach" ;;
       -k|--kill) mode="kill" ;;
       -s|--show) mode="show" ;;
+      -r|--reconnect) mode="reconnect" ;;
       -a|--attach) attach_flag=1 ;;
       --codex) agent_opt=codex ;;
       --claude) agent_opt=claude ;;
@@ -941,10 +1201,15 @@ main() {
 
   trimmed=${words# }
 
-  if [ "$mode" = kill ] || [ "$mode" = show ]; then
+  if [ "$mode" = kill ] || [ "$mode" = show ] || [ "$mode" = reconnect ]; then
     name=$(slug "$trimmed")
     [ -z "$trimmed" ] || [ -n "$name" ] || die "session name '$trimmed' has no letters or numbers"
     [ "$name" = "$trimmed" ] || say "note: using session name '$name'"
+    if [ "$mode" = reconnect ]; then
+      [ -n "$name" ] || die "which session? rc $C -r <name>"
+      case $prompt in *$'\n'*) die "the message for -r must be one line (it's typed into the session)" ;; esac
+      net_up; reconnect_session "$name" "$have_prompt" "$prompt"; return
+    fi
     if [ "$mode" = kill ]; then
       [ $have_prompt = 0 ] || die "-k and -p don't go together"
       [ -n "$name" ] || die "which session? rc $C -k <name>"

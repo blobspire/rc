@@ -10,7 +10,79 @@ if [ -f "$HOME/untrusted-dirs" ] && grep -qxF "$PWD" "$HOME/untrusted-dirs"; the
   echo " Quick safety check: Is this a project you created or one you trust?"
   sleep 600
 fi
+# A session that lost (or has) Remote Control, for rc -r. Like Claude Code it writes a record of
+# itself to ~/.claude/sessions/<pid>.json, draws an input box (a dimmed suggestion when empty),
+# and takes keys; Enter on "/remote-control <name>" connects. Every key it gets goes to keys-<name>.
+#   *live*     connected; its screen still shows an older link than its record
+#   *drop*     Remote Control dropped because the login changed
+#   *draft*    dropped, with unsent text in the input box
+#   *menu*     dropped, with a menu open (it has the keyboard, so keys change nothing)
+#   *renamed*  dropped, renamed with /rename to "Renamed Title"
+#   *stuck*    dropped, and /remote-control never connects
+interactive() {
+  local rule="────────────────────────────────────────" buf="" ghost="yes go ahead" menu="" hist c arg
+  local jname=derived-name jsrc=derived bridge=null where js="$HOME/.claude/sessions/$$.json"
+  where=$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}:#{window_id}.#{pane_id}')
+  mkdir -p "$HOME/.claude/sessions"
+  hist="  /remote-control is active · Continue here, on your phone, or at
+  https://claude.ai/code/session_OLD_${name//-/_}
+"
+  case $name in
+    *live*) bridge="\"session_TEST_live_record\"" ;;
+    *) hist="$hist● Remote Control disconnected — signed-in claude.ai account or organization changed on this machine
+" ;;
+  esac
+  case $name in *draft*) buf="my unsent words" ;; esac
+  case $name in *renamed*) jname="Renamed Title" jsrc=user ;; esac
+  case $name in *menu*) menu=1; hist="$hist  Settings  Status  Config
+  ←/→ to switch · esc to close
+" ;; esac
+  record() {
+    printf '{"pid":%d,"kind":"interactive","tmux":"%s","name":"%s","nameSource":"%s","bridgeSessionId":%s,"startedAt":1}\n' \
+      "$$" "$where" "$jname" "$jsrc" "$bridge" > "$js"
+  }
+  draw() {
+    printf '\033[H\033[2J%s%s\n' "$hist" "$rule"
+    if [ -n "$buf" ]; then printf '❯\302\240%s\n' "$buf"
+    elif [ -n "$ghost" ]; then printf '❯\302\240\033[2m%s\033[0m\n' "$ghost"
+    else printf '❯\302\240\n'; fi
+    printf '%s\n  ⏵⏵ auto mode on' "$rule"
+  }
+  record; draw
+  stty -echo -icanon 2>/dev/null
+  while IFS= read -r -s -n 1 c; do
+    printf '%s' "${c:-<Enter>}" >> "$HOME/keys-$name"
+    [ -z "$menu" ] || continue
+    case $c in
+      $'\177'|$'\010') buf=${buf%?} ;;
+      "")
+        case $buf in
+          /remote-control*)
+            arg=${buf#/remote-control}; arg=${arg# }
+            printf '%s' "$arg" > "$HOME/rcname-$name"
+            hist="$hist❯ $buf
+"
+            case $name in *stuck*) ;; *)
+              bridge="\"session_TEST_RC_$(printf '%s' "$arg" | tr -c 'A-Za-z0-9' '_')\""
+              record
+              hist="$hist  /remote-control is active · Continue here, on your phone, or at
+  https://claude.ai/code/${bridge//\"/}
+" ;;
+            esac ;;
+          ?*) printf '%s\n' "$buf" >> "$HOME/msgs-$name"; hist="$hist❯ $buf
+● Got it.
+" ;;
+        esac
+        buf="" ;;
+      *) buf="$buf$c" ;;
+    esac
+    draw
+  done
+  sleep 600
+}
+
 case $name in
+  *live*|*drop*|*draft*|*menu*|*renamed*|*stuck*) interactive ;;
   *trust*)
     echo " Quick safety check: Is this a project you created or one you trust?"
     echo " ❯ No, exit"
