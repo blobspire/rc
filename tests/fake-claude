@@ -20,12 +20,14 @@ fi
 #   *menu*     dropped, with a menu open above the box (it has the keyboard: keys change nothing)
 #   *renamed*  dropped, renamed with /rename to "Renamed Title"; *semi* to "ends with;"
 #   *stuck*    dropped, and /remote-control never connects
-#   *chatty*   dropped; its conversation mentions keys a menu would ("press Enter to confirm")
+#   *chatty*   dropped; its last reply, right above the box, mentions keys a menu would
 #   *trunc*    dropped; its input box takes only the first 10 characters typed
 #   *garble*   dropped; it shows every "o" typed as "0"
 #   *twin*     dropped; next to its record lie others for the same pane: a newer claude started
 #              inside it, a dead process, a live process that isn't claude, a non-interactive one
 #   *oddid*    dropped; reconnects with a link id in a format rc doesn't know
+#   *pause*    dropped; stops reading keys for 2.5 s after the 4th one, once
+#   *lazy*     dropped; starts reading keys only 2.5 s after the first one arrives, once
 #   *slowrec*  dropped; its record is missing for 2 s while it reconnects
 #   *paste*    dropped; a dimmed paste placeholder stays in the box ahead of anything typed
 #   *longghost* dropped; its dimmed suggestion is long enough to wrap onto a second row
@@ -49,9 +51,7 @@ interactive() {
   case $name in *menu*) menu=1; hist="$hist  Settings  Status  Config
   ←/→ to switch · esc to close
 " ;; esac
-  case $name in *chatty*) hist="$hist● Use the arrow keys to navigate the list, then press Enter to confirm.
-● Anything else?
-✻ Worked for 2s
+  case $name in *chatty*) hist="$hist● Which one? Use the arrow keys to navigate, then press Enter to confirm.
 " ;; esac
   record() {
     printf '{"pid":%d,"kind":"interactive","tmux":"%s","name":"%s","nameSource":"%s","bridgeSessionId":%s,"startedAt":1}\n' \
@@ -82,6 +82,10 @@ interactive() {
   stty -echo -icanon 2>/dev/null
   while IFS= read -r -s -n 1 c; do
     printf '%s' "${c:-<Enter>}" >> "$HOME/keys-$name"
+    case $name in
+      *lazy*) [ -e "$HOME/slept-$name" ] || { touch "$HOME/slept-$name"; sleep 2.5; } ;;
+      *pause*) [ ${#buf} != 4 ] || [ -e "$HOME/slept-$name" ] || { touch "$HOME/slept-$name"; sleep 2.5; } ;;
+    esac
     [ -z "$menu" ] || continue
     case $c in
       $'\177'|$'\010') buf=${buf%?} ;;
@@ -96,7 +100,7 @@ interactive() {
               *stuck*) ;;
               *oddid*) bridge='"cse_01NEWFORMAT"'; record
                 hist="$hist  /remote-control is active · Continue here, on your phone, or at
-  https://claude.ai/code/session_TEST_ODD
+  https://claude.ai/code/cse_01NEWFORMAT
 " ;;
               *)
                 case $name in *slowrec*) : > "$js"; sleep 2 ;; esac
@@ -122,7 +126,7 @@ interactive() {
 
 case $name in
   *live*|*drop*|*draft*|*menu*|*renamed*|*semi*|*stuck*|*chatty*|*trunc*|*garble*|*twin*|*oddid*|*slowrec*|\
-  *paste*|*longghost*)
+  *paste*|*longghost*|*pause*|*lazy*)
     interactive ;;
   *trust*)
     echo " Quick safety check: Is this a project you created or one you trust?"

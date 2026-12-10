@@ -43,7 +43,7 @@ When the computer's Claude login changes, every Claude Code session there loses 
 one under its own name and prints its new control URL; give the user that URL. Reconnect only the
 sessions the user names. The `-p` message is typed as keys: one line, and a leading `/` or `!`
 runs a command. rc won't type over text left in a session's input box, into an open menu, or into
-a pane scrolled back in copy mode: it exits 2 and says so. Tell the user; don't clear the text or
+a pane in copy mode or with synchronized panes: it exits 2 and says so. Tell the user; don't clear the text or
 close the menu yourself.
 
 If `rc --version` doesn't print an rc version (rc was just installed, or another program is

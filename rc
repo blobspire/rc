@@ -182,12 +182,21 @@ set -u
 PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/snap/bin"; export PATH
 S="$HOME/.rc-sessions"
 URL_RE='https://claude\.ai/code/session_[A-Za-z0-9_]+'
+TAB=$(printf '\t')
 op=$1; shift
 
 has_tmux() { command -v tmux >/dev/null 2>&1; }
 alive()    { tmux has-session -t "=$1" 2>/dev/null; }
 pane()     { tmux capture-pane -p -J -S -3000 -t "=$1:" 2>/dev/null; }
 url_of()   { pane "$1" | grep -oE "$URL_RE" | tail -n 1; }
+# The link Claude Code printed on a pane after its last line about Remote Control, in any id
+# format: a link above a "Remote Control disconnected" line is a dead one.
+new_url() {
+  tmux capture-pane -p -J -S -300 -t "$1" 2>/dev/null |
+    awk 'tolower($0) ~ /remote[ -]control/ { n = 0; m = 1 } { l[++n] = $0 }
+         END { if (m) for (i = 1; i <= n; i++) print l[i] }' |
+    grep -oE 'https://claude\.ai/code/[A-Za-z0-9_-]+' | tail -n 1
+}
 expand() {
   case $1 in
     "~") printf '%s' "$HOME" ;;
@@ -362,8 +371,12 @@ cc_input() {
 import re, subprocess, sys
 def tmux(*a):
     return subprocess.run(("tmux",) + a, capture_output=True, text=True, errors="replace").stdout
-if tmux("display-message", "-p", "-t", sys.argv[1], "#{pane_in_mode}").strip() not in ("", "0"):
+mode, sync, panes = (tmux("display-message", "-p", "-t", sys.argv[1],
+                          "#{pane_in_mode} #{synchronize-panes} #{window_panes}").split() + ["", "", ""])[:3]
+if mode not in ("", "0"):
     sys.exit(print("copymode"))
+if sync == "1" and panes not in ("", "1"):
+    sys.exit(print("syncpanes"))  # tmux would send rc's keys to every pane in the window
 raw = tmux("capture-pane", "-e", "-p", "-t", sys.argv[1]).split("\n")
 ESC = re.compile(r"\x1b\[([0-9;:]*)([A-Za-z])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b.")
 rows, dim = [], False  # (character, dimmed) per row; tmux doesn't repeat attributes on a new row
@@ -394,11 +407,22 @@ for i in range(len(plain) - 1, 0, -1):  # the input box: a rule, the prompt line
         if j:
             box = (i, j)
             break
-# A menu or question shows its keys hint right above the box, below it, or in place of it. Text
-# higher up is the conversation, which may well mention such keys.
-near = plain[max(0, box[0] - 3):box[0] - 1] + plain[box[1] + 1:] if box else plain[-25:]
-if any(h in "\n".join(near).lower() for h in ("esc to cancel", "esc to close", "esc to exit",
-       "esc to go back", "enter to select", "enter to confirm", "to navigate")):
+# A menu or question shows its keys hint right above the box, below it, or in place of it. Right
+# above the box is also where Claude's last reply ends, and a reply may well mention such keys, so
+# a row there counts only if it is nothing but hints. Text higher up is the conversation.
+HINTS = ("esc to cancel", "esc to close", "esc to exit", "esc to go back", "enter to select",
+         "enter to confirm", "to navigate")
+KEY = r"[^\s.,;:!?\u00b7]{1,15}"
+HINT = re.compile(r"\s*(?:press\s+)?%s(?:\s*/\s*%s)?\s+to\s+[a-z]+(?:\s+[a-z]+){0,2}\s*" % (KEY, KEY), re.I)
+def hint_row(s):  # like "←/→ to switch · esc to close"
+    return any(h in s.lower() for h in HINTS) and all(HINT.fullmatch(g) for g in s.split("\u00b7") if g.strip())
+def has_hint(lines):
+    return any(h in "\n".join(lines).lower() for h in HINTS)
+if box:
+    menu = any(map(hint_row, plain[max(0, box[0] - 3):box[0] - 1])) or has_hint(plain[box[1] + 1:])
+else:
+    menu = has_hint(plain[-25:])
+if menu:
     sys.exit(print("dialog"))
 if not box:
     sys.exit(print("nobox"))
@@ -413,40 +437,56 @@ for k in range(i, j):
 typed = re.sub(r"\s+", " ", "".join(c for c, d in cells if not d).replace("\u00a0", " ")).strip()
 seen = [k for k, (c, d) in enumerate(cells) if not d and not c.isspace() and c != "\u00a0"]
 mixed = bool(seen) and any(d and not c.isspace() for c, d in cells[:seen[-1]])
-print(("mixed " if mixed else "text ") + typed if typed else "ready")
+whole = re.sub(r"\s+", " ", "".join(c for c, _ in cells).replace("\u00a0", " ")).strip()
+# "mixed <typed>\t<all it shows>" when dimmed text sits before or among the typed characters
+print(("mixed %s\t%s" % (typed, whole) if mixed else "text " + typed) if typed else "ready")
 PY
+}
+
+# What a cc_input state shows in the box, dimmed text included.
+box_shows() {
+  case $1 in text\ *) printf '%s' "${1#text }" ;; mixed\ *) printf '%s' "${1#*"$TAB"}" ;; *) printf '%s' "$1" ;; esac
 }
 
 # Type one line into a Claude Code pane and press Enter only once the input box shows exactly that.
 # Otherwise it doesn't press Enter, and prints "error typo <what it did> <what the box shows>":
-# "cleared" when the box held only the start of the line (so rc deleted it), "left" when the box
-# held something else (rc doesn't delete what it can't tell is its own), "unread" when it couldn't
-# read the box at all.
+# "cleared" when the box held only what rc typed or the start of it (maybe after dimmed text), so rc
+# deleted it; "left" when it held something else, which rc doesn't delete; "missing" when nothing
+# showed up; "unread" when rc couldn't read the box.
 cc_type() {
-  local p=$1 want=$2 keys=$2 got="" prev="" same=0 i=0 n=0 shown w s
+  local p=$1 want=$2 keys=$2 got="" prev="" same=0 i=0 n=0 len typed s w
   case $keys in *\;) keys="${keys%;}\\;" ;; esac  # a final ; would end tmux's command
   tmux send-keys -t "$p" -l -- "$keys" 2>/dev/null
   w=$(printf '%s' "$want" | tr -d '[:space:]')
-  while [ $i -lt 20 ]; do  # wait until the box shows the line, or stops changing (up to ~6 s)
+  # Wait until the box shows the line, or stops changing; while it's still empty, the whole ~6 s.
+  while [ $i -lt 20 ]; do
     sleep 0.3; i=$((i + 1))
     got=$(cc_input "$p")
     case $got in text\ *) [ "$(printf '%s' "${got#text }" | tr -d '[:space:]')" = "$w" ] && break ;; esac
-    if [ "$got" = "$prev" ]; then same=$((same + 1)); [ $same -lt 3 ] || break; else same=0; fi
+    if [ "$got" = "$prev" ] && [ "$got" != ready ]; then same=$((same + 1)); [ $same -lt 3 ] || break
+    else same=0; fi
     prev=$got
   done
   case $got in
-    text\ *)
-      shown=${got#text }
-      s=$(printf '%s' "$shown" | tr -d '[:space:]')
-      if [ "$s" = "$w" ]; then tmux send-keys -t "$p" Enter; return 0; fi
-      case $w in
-        "$s"*)
-          while [ $n -lt ${#shown} ]; do tmux send-keys -t "$p" BSpace; n=$((n + 1)); done
-          echo "error typo cleared $shown" ;;
-        *) echo "error typo left $shown" ;;
-      esac ;;
-    mixed\ *) echo "error typo left ${got#mixed }" ;;
-    *) case $got in ready) echo "error typo missing" ;; *) echo "error typo unread $got" ;; esac ;;
+    text\ *) typed=${got#text } ;;
+    mixed\ *) typed=${got#mixed }; typed=${typed%%"$TAB"*} ;;
+    ready) echo "error typo missing"; return 1 ;;
+    *) echo "error typo unread $got"; return 1 ;;
+  esac
+  s=$(printf '%s' "$typed" | tr -d '[:space:]')
+  case $got in text\ *) [ "$s" != "$w" ] || { tmux send-keys -t "$p" Enter; return 0; } ;; esac
+  case $w in
+    "$s"*)
+      # Only rc's text, or its start with the rest still on the way. Delete all of what rc typed:
+      # keys still on their way land first, then these. Count characters, not bytes, so as not to
+      # delete into dimmed text before it.
+      len=$(printf '%s' "$want" | python3 -c 'import sys; print(len(sys.stdin.buffer.read().decode("utf-8", "replace")))')
+      while [ $n -lt "${len:-0}" ]; do tmux send-keys -t "$p" BSpace; n=$((n + 1)); done
+      i=0; prev=""
+      while [ $i -lt 20 ]; do sleep 0.3; i=$((i + 1)); prev=$(cc_input "$p"); [ "$prev" != ready ] || break; done
+      if [ "$prev" = ready ]; then echo "error typo cleared $(box_shows "$got")"
+      else echo "error typo left $(box_shows "$prev")"; fi ;;
+    *) echo "error typo left $(box_shows "$got")" ;;
   esac
   return 1
 }
@@ -460,6 +500,7 @@ ls)
   printf '%s\n' "$names" | while IFS= read -r n; do
     a=$(cat "$S/$n.agent" 2>/dev/null)
     b=$(printf '%s\n' "$info" | awk -F'\t' -v n="$n" '$1 == n { print $3; exit }')
+    p=$(printf '%s\n' "$info" | awk -F'\t' -v n="$n" '$1 == n { print $2; exit }')
     if [ -z "$b" ] && [ -f "$S/$n.exited" ]; then a=exited; fi  # a live record beats the marker
     case $a in
       exited) u="(exited; its last screen: rc -s)" ;;
@@ -469,6 +510,7 @@ ls)
         case $b in
           -) u="(Remote Control off)" ;;
           session_*) u="https://claude.ai/code/$b" ;;
+          "?") u=$(new_url "$p"); u=${u:-(no control URL on screen)} ;;  # an id rc doesn't know
           *) u=$(url_of "$n"); u=${u:-(no control URL on screen)} ;;
         esac ;;
     esac
@@ -494,7 +536,7 @@ reconnect)
     st=$(cc_input "$p")
     case $st in
       ready) ;;
-      text\ *|mixed\ *) echo "warn draft ${st#* }"; return 0 ;;
+      text\ *|mixed\ *) echo "warn draft $(box_shows "$st")"; return 0 ;;
       *) echo "warn $st"; return 0 ;;
     esac
     cc_type "$p" "/remote-control $rcname" || return 0
@@ -510,7 +552,7 @@ reconnect)
     done
     case $b in
       session_*) echo "url https://claude.ai/code/$b" ;;
-      "?") u=$(url_of "$name"); echo "url${u:+ $u}" ;;  # an id rc doesn't know: the link on screen
+      "?") u=$(new_url "$p"); echo "url${u:+ $u}" ;;  # an id rc doesn't know: the link on screen
       rc) echo "warn rc" ;;
       *) echo "warn nourl $i" ;;
     esac
@@ -519,14 +561,14 @@ reconnect)
       return 0 ;;
     esac
   else
-    [ "$b" != "?" ] || b=""
-    echo "connected${b:+ https://claude.ai/code/$b}"
+    case $b in session_*) u=https://claude.ai/code/$b ;; *) u=$(new_url "$p") ;; esac
+    echo "connected${u:+ $u}"
   fi
   [ -n "$msg" ] || return 0
   st=$(cc_input "$p")
   case $st in
     ready) if r=$(cc_type "$p" "$msg"); then echo "sent"; else echo "msgwarn ${r#error }"; fi ;;
-    text\ *|mixed\ *) echo "msgwarn draft ${st#* }" ;;
+    text\ *|mixed\ *) echo "msgwarn draft $(box_shows "$st")" ;;
     *) echo "msgwarn $st" ;;
   esac
   ;;
@@ -756,9 +798,9 @@ show_session() {
 # Why typing didn't go through, from cc_type's "<what it did> <what the box showed>".
 typo_msg() {
   case $1 in
-    cleared\ *) printf "%s" "its input box showed '${1#cleared }' instead of what rc typed, so rc didn't press Enter and deleted what it typed." ;;
+    cleared\ *) printf "%s" "its input box showed '${1#cleared }', not exactly what rc typed, so rc didn't press Enter and deleted what it typed." ;;
     left\ *) printf "%s" "its input box showed '${1#left }', not just what rc typed, so rc didn't press Enter and left that text there." ;;
-    missing) printf "%s" "what rc typed didn't show up in its input box, so rc didn't press Enter." ;;
+    missing) printf "%s" "what rc typed didn't show up in its input box within 6 seconds, so rc didn't press Enter; it may still show up there." ;;
     *) printf "%s" "rc couldn't read its input box after typing, so it didn't press Enter; what it typed may still be there." ;;
   esac
 }
@@ -811,6 +853,9 @@ EOF
     copymode)
       say "'$name' on $C is scrolled back in tmux's copy mode, so rc didn't type into it. Press q in it (attach: rc $C $name), then run this again."
       return 2 ;;
+    syncpanes)
+      say "'$name' on $C shares a window with other panes, and synchronize-panes is on there, so rc didn't type: the keys would reach every pane. Turn it off (tmux: set -w synchronize-panes off), then run this again."
+      return 2 ;;
     rc)
       say "Remote Control isn't available for the Claude login on $C. The screen of '$name':"
       printf '%s' "$screen" >&2; return 1 ;;
@@ -820,7 +865,8 @@ EOF
   esac
   if [ $connected = 1 ]; then echo "'$name' on $C already has Remote Control, as '$as'."
   else echo "Reconnected '$name' on $C as '$as'."; fi
-  [ -z "$url" ] || echo "Control URL: $url"
+  if [ -n "$url" ]; then echo "Control URL: $url"
+  else say "rc couldn't read its link from its screen. Attach to see it: rc $C $name"; fi
   if [ $sent = 1 ]; then echo "Sent it: $prompt"
   elif [ "$have_prompt" = 1 ]; then
     case $msgwarn in
@@ -828,6 +874,7 @@ EOF
       dialog) say "Your message was NOT sent: it's showing a menu or question. Attach to answer it: rc $C $name" ;;
       typo\ *) say "Your message was NOT sent: $(typo_msg "${msgwarn#typo }") Attach to look: rc $C $name" ;;
       copymode) say "Your message was NOT sent: it's scrolled back in tmux's copy mode. Press q in it (attach: rc $C $name)." ;;
+      syncpanes) say "Your message was NOT sent: synchronize-panes is on in its window, so the keys would reach every pane." ;;
       *) say "Your message was NOT sent: rc couldn't find its input box. Look at it: rc $C -s $name" ;;
     esac
     return 2

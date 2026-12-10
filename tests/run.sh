@@ -288,7 +288,7 @@ if command -v python3 >/dev/null; then
   keys() { cat "$R/keys-$1" 2>/dev/null; }
   box_of() { cat "$R/buf-$1" 2>/dev/null; }
   tm="env TMUX_TMPDIR=$RC_TEST_TMUX tmux"
-  for s in rlive rdrop rdraft rmenu rrenamed rstuck rchatty rtrunc rgarble rtwin roddid rslowrec rsemi rcopy-drop rvictim-drop rforged rpaste rlongghost
+  for s in rlive rdrop rdraft rmenu rrenamed rstuck rchatty rtrunc rgarble rtwin roddid rslowrec rsemi rcopy-drop rvictim-drop rforged rpaste rlongghost rpause rlazy rsync-drop
   do run box -d $s; done
   run box;                check "the list shows a dropped session as off, not its old link" has "rdrop                        (Remote Control off)"
                           check "...and says how to reconnect it" has "Reconnect one with: rc box -r <name>"
@@ -319,7 +319,8 @@ if command -v python3 >/dev/null; then
   run box -r rtwin;       check "-r types into the session's own claude, among other records" has "Reconnected 'rtwin'"
   run box -r rchatty;     check "a conversation that mentions menu keys isn't taken for a menu" has "Reconnected 'rchatty'"
   run box -r roddid;      check "a link id rc doesn't know still counts as connected" has "Reconnected 'roddid'"
-                          check "...with the link from the screen" has "Control URL: https://claude.ai/code/session_TEST_ODD"
+                          check "...with the new link from the screen" has "Control URL: https://claude.ai/code/cse_01NEWFORMAT"
+  run box;                check "...which the list shows too, not the dead one above it" has "roddid                       https://claude.ai/code/cse_01NEWFORMAT"
   run box -r rslowrec;    check "a record missing for a moment doesn't end the wait" has "Reconnected 'rslowrec'"
   run box -r rdraft;      check "-r won't type over text in the input box" has "has text in its input box: 'my unsent words'"
                           check "...exits 2" code 2
@@ -342,8 +343,21 @@ if command -v python3 >/dev/null; then
                           check "...and exits 1" code 1
   run box -r rlongghost;  check "a dimmed suggestion that wraps onto a second row is still just a suggestion" has "Reconnected 'rlongghost'"
   run box -r rpaste;      check "-r doesn't press Enter when dimmed text sits ahead of what it typed" eval '! keys rpaste | grep -q "<Enter>"'
-                          check "...leaves the box as it is" has "left that text there"
+                          check "...deletes what it typed, leaving the dimmed text" test -z "$(box_of rpaste)"
+                          check "...and says what the box showed" has "showed '[Pasted text #1 +20 lines] /remote-control rpaste'"
                           check "...and exits 1" code 1
+  run box -r rpause;      check "-r doesn't press Enter when the box stalls partway" eval '! keys rpause | grep -q "<Enter>"'
+                          check "...says it deleted what it typed" has "deleted what it typed"
+  sleep 1;                check "...and has, keys still on their way included" test -z "$(box_of rpause)"
+  run box -r rpause;      check "...so trying again works" has "Reconnected 'rpause'"
+  run box -r rlazy;       check "-r waits for a box that is slow to show the first key" has "Reconnected 'rlazy'"
+  SP=$($tm split-window -d -P -F '#{pane_id}' -t =rsync-drop: "sleep 300")
+  $tm set-option -w -t =rsync-drop: synchronize-panes on
+  run box -r rsync-drop -p "rm the old build dir"
+                          check "-r won't type into a window whose panes are synchronized" has "synchronize-panes is on"
+                          check "...exits 2" code 2
+                          check "...and typed nothing into its pane" test -z "$(keys rsync-drop)"
+                          check "...or the other one" test -z "$($tm capture-pane -p -t "$SP" | grep remote)"
   run box -r rstuck;      check "-r reports a link that never comes" has "No Remote Control link for 'rstuck' after 8s"
                           check "...with the screen" has "/remote-control rstuck"
                           check "...and exits 1" code 1

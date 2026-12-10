@@ -103,8 +103,9 @@ refused.
 
 rc types into the session for you, so it checks the input box first and presses Enter only once
 the box shows exactly what it typed. It won't type over text you left there (Claude Code's dimmed
-suggestion doesn't count), while a menu or question is open, or while the pane is scrolled back in
-tmux's copy mode: it exits 2 and says why. If the box shows something else after typing, rc
+suggestion doesn't count), while a menu or question is open, while the pane is scrolled back in
+tmux's copy mode, or while synchronize-panes would send the keys to other panes too: it exits 2
+and says why. If the box shows something else after typing, rc
 doesn't press Enter; it deletes what it typed only when it can tell the text is its own. rc
 finds sessions through Claude Code's own records of them (`~/.claude/sessions`), trusting a record
 only when tmux agrees that its claude runs in that pane. This needs python3 on that computer.
