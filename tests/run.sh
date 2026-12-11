@@ -424,7 +424,7 @@ if command -v python3 >/dev/null; then
                           check "...line editing on" has "TTY:icanon"
                           check "...and the cursor shown again" has $'\e[?25h'
   pty_tty "enter: go" $'\003' -- box -r
-                          check "Ctrl-C cancels the list" has "Nothing reconnected."
+                          check "Ctrl-C cancels the list" has "RC_EXIT:130"
                           check "...and gives the terminal back too" eval 'has "TTY:echo" && has "TTY:icanon"'
                           check "...typing into nothing" test -z "$(keys aadrop1)$(keys aadrop2)"
   pty "enter: go" $'\e' -- box -r

@@ -960,10 +960,9 @@ link_kept() {
 
 # A checkbox list on the terminal: pick <title> <marks> <label>..., where <marks> holds a 0 or 1
 # per label (1: ticked at the start). It draws on /dev/tty and runs in this shell, not in $(...).
-# After Enter it leaves the indices of the ticked labels in PICKED, one per line; q, Esc or
-# Ctrl-C cancel it (returns 1). Ctrl-C reaches it as a key (stty -isig), like in any full-screen
-# program: as a signal, bash 3.2 can swallow it in `read` and leave the list hanging. Keys typed
-# before the list shows are dropped: an early Enter mustn't confirm a list nobody saw.
+# After Enter it leaves the indices of the ticked labels in PICKED, one per line; q or Esc cancel
+# it (returns 1); Ctrl-C or kill end it too, putting the terminal back, and rc exits 130.
+# Keys typed before the list shows are dropped: an early Enter mustn't confirm a list nobody saw.
 PICKED=""
 pick() {
   local title=$1 marks=$2 n i m key rest size rows=24 cols=80 h w top=0 cur=0 saved ret=0
@@ -1000,14 +999,21 @@ pick() {
     [ $h = $n ] || more=", showing $((top + 1))-$((top + h))"
     pick_fit "  $t of $n ticked$more"; printf '\r\033[2K%s\n' "$PICK_LINE" >&3
   }
-  trap 'pick_restore; echo >&3; exit 130' INT TERM HUP
-  stty -echo -isig <&3 2>/dev/null
+  # The trap only notes the signal; the loop acts on it. bash 3.2 doesn't run the trap for a
+  # Ctrl-C that lands in `read` at all: there, read just fails (status 1), which ends the list too.
+  PICK_SIG=""
+  trap 'PICK_SIG=1' INT TERM HUP
+  stty -echo <&3 2>/dev/null
   pick_fit "$title"; printf '\033[?25l%s\n' "$PICK_LINE" >&3
   pick_fit "  up/down: move   space: tick   a: all or none   enter: go   q: cancel"; printf '%s\n' "$PICK_LINE" >&3
   pick_draw
   while :; do
     key=""
-    IFS= read -rsn1 key <&3 || { ret=1; break; }
+    # Wake every second, so a signal noted by the trap can't wait for the next key.
+    IFS= read -rsn1 -t 1 key <&3; i=$?
+    [ -z "$PICK_SIG" ] || { ret=2; break; }
+    [ $i -le 128 ] || continue                 # a second with no key
+    [ $i = 0 ] || { ret=2; break; }            # Ctrl-C (bash 3.2), or the terminal went away
     case $key in
       $'\033')
         rest=""; IFS= read -rsn2 -t 1 rest <&3
@@ -1029,6 +1035,8 @@ pick() {
   done
   pick_restore
   trap - INT TERM HUP
+  [ -z "$PICK_SIG" ] || ret=2
+  [ $ret != 2 ] || { echo >&3; exit 130; }
   exec 3<&-
   [ $ret = 0 ] || return 1
   i=0; while [ $i -lt $n ]; do [ "${on[i]}" != 1 ] || PICKED="$PICKED$i
@@ -1038,7 +1046,7 @@ pick() {
 
 # rc <computer> -r with no name: tick the sessions whose Remote Control is off.
 reconnect_pick() {
-  local have_prompt=$1 prompt=$2 state off line i chosen nsel=0
+  local have_prompt=$1 prompt=$2 state off line i chosen nsel=0 nl=0
   local -a list sel
   state=$(remote ccstate) || die "lost the SSH connection to $C"
   off=$(printf '%s\n' "$state" | awk -F'\t' '$1 != "" && $3 == "-" { print $1 }' | sort)
@@ -1048,7 +1056,7 @@ reconnect_pick() {
     printf '%s\n' "$off" | sed 's/^/  /' >&2
     return 1
   fi
-  while IFS= read -r line; do list[${#list[@]}]=$line; done <<EOF
+  while IFS= read -r line; do list[nl]=$line; nl=$((nl + 1)); done <<EOF
 $off
 EOF
   pick "Reconnect which sessions on $C? These have Remote Control off." "" "${list[@]}" ||
