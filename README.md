@@ -76,6 +76,8 @@ profile and open a new terminal (or run `~/.local/bin/rc` until you do). To upda
 | `rc devbox -s work` | Show the end of `work`'s screen, to see what Claude last said |
 | `rc devbox -k work` | Stop session `work` |
 | `rc devbox -r work -p "test"` | Reconnect `work`'s Remote Control, then send it a message (see below) |
+| `rc devbox -r` | Tick the sessions to reconnect in a list (several names work too: `-r work api`) |
+| `rc devbox --login` | Sign Claude Code on devbox in to another account, then tick the sessions to reconnect |
 | `rc ls` | List sessions on every computer you've used |
 | `rc doctor devbox` | Check devbox end to end and explain how to fix problems (`--codex` checks Codex) |
 
@@ -99,7 +101,19 @@ session's own name (the one set with `/rename`, else the one it started with). I
 new. `-p "<message>"` then sends it a one-line message, which also puts it back at the top of
 the app's list. The message is typed as if you typed it, so one starting with `/` runs that
 command and one starting with `!` runs a shell command; tabs and other control characters are
-refused.
+refused. `rc devbox -r` with no name lists the sessions whose Remote Control is off with
+checkboxes (up/down, space to tick, `a` for all, Enter to go), and `rc devbox -r work api`
+reconnects several.
+
+`rc devbox --login` does the whole switch. It says which claude.ai account Claude Code on devbox
+uses and runs Claude Code's sign-in there: open the link it prints, sign in, and paste the code
+back. Your browser signs in with the claude.ai account it is already using, so switch accounts
+there first or open the link in a private window; `--email <address>` fills in the sign-in page.
+If the account didn't change, rc says so and stops, and nothing drops. Otherwise it lists the
+Claude Code sessions running there with checkboxes, the ones that had Remote Control ticked.
+Enter waits for Claude Code to drop their old links, reconnects each, and sends it a one-line
+note naming the new account, since what belongs to the old one (Claude Docs, artifacts, claude.ai
+connectors) may need sharing or signing in again; `-p "<message>"` sends yours instead.
 
 rc types into the session for you, so it checks the input box first and presses Enter only once
 the box shows exactly what it typed. It won't type over text you left there (Claude Code's dimmed
