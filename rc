@@ -286,6 +286,7 @@ PY
 # which name the tmux pane and the Remote Control session). A record counts only when tmux agrees:
 # its pane exists here and that claude process runs under the pane. One line per tmux session:
 #   <tmux session> TAB <pane id> TAB <remote control id, - when off, ? when unknown> TAB <its name>
+#   TAB <the link id as Claude Code wrote it, in any format; empty when off or not plain>
 # The name is the one set with /rename, else the --remote-control argument, else empty.
 cc_sessions() {
   command -v python3 >/dev/null 2>&1 || return 0
@@ -358,7 +359,8 @@ for f in glob.glob(os.path.join(sys.argv[1], "*.json")):
         b = d.get("bridgeSessionId")
         ok = isinstance(b, str) and re.fullmatch(r"session_[A-Za-z0-9_]+", b)
         bridge = "-" if b is None else (b if ok else "?")
-        best[sess] = (started, "\t".join([clean(sess), pane, bridge, clean(name)]))
+        raw = b if isinstance(b, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,200}", b) else ""
+        best[sess] = (started, "\t".join([clean(sess), pane, bridge, clean(name), raw]))
     except Exception:
         continue
 for _, line in best.values():
@@ -556,10 +558,15 @@ reconnect)
   info=$(cc_sessions | awk -F'\t' -v n="$name" '$1 == n { print; exit }')
   [ -n "$info" ] || { echo "error noclaude"; return 0; }
   p=$(printf '%s' "$info" | cut -f2) b=$(printf '%s' "$info" | cut -f3) rcname=$(printf '%s' "$info" | cut -f4)
+  raw=$(printf '%s' "$info" | cut -f5)
   [ -n "$rcname" ] || rcname=$name
   echo "as $rcname"
-  # Still the link it had before a login change: Claude Code hasn't dropped it yet.
-  if [ -n "$old" ] && [ "$b" = "$old" ]; then echo "warn nodrop"; return 0; fi
+  # Still the link it had before a sign-in: Claude Code hasn't dropped it yet. An old link of "?"
+  # had an id rc can't compare, so then only a dropped link (-) will do.
+  if [ -n "$old" ]; then
+    if [ "$old" = "?" ]; then [ "$b" = - ] || { echo "warn nodrop"; return 0; }
+    elif [ "$raw" = "$old" ]; then echo "warn nodrop"; return 0; fi
+  fi
   if [ "$b" = - ]; then
     st=$(cc_input "$p")
     case $st in
@@ -885,7 +892,7 @@ EOF
       say "'$name' on $C shares a window with other panes, and synchronize-panes is on there, so rc didn't type: the keys would reach every pane. Turn it off (tmux: set -w synchronize-panes off), then run this again."
       return 2 ;;
     nodrop)
-      say "'$name' on $C still has the Remote Control link it had before the sign-in (https://claude.ai/code/$old): Claude Code hasn't dropped it yet, so rc typed nothing. Try again in a minute: rc $C -r $name"
+      say "'$name' on $C still has the Remote Control link it had before the sign-in: Claude Code hasn't dropped it yet, so rc typed nothing. Try again in a minute: rc $C -r $name"
       return 2 ;;
     rc)
       say "Remote Control isn't available for the Claude login on $C. The screen of '$name':"
@@ -939,19 +946,29 @@ reconnect_many() {
   return $worst
 }
 
-# The Remote Control link id a ccstate listing gives a session ("" when off or unknown).
+# The Remote Control link a ccstate listing gives a session: its id, "?" when it has one whose id
+# rc can't compare, "" when it's off (or missing).
 link_in() {
   [ -n "$1" ] || return 0
-  printf '%s\n' "$1" | awk -F'\t' -v n="$2" '$1 == n && $3 ~ /^session_/ { print $3; exit }'
+  printf '%s\n' "$1" | awk -F'\t' -v n="$2" '$1 == n { if ($5 != "") print $5; else if ($3 != "-" && $3 != "") print "?"; exit }'
+}
+# Whether a session still has the link <old> it had before a sign-in, given its link <now>.
+link_kept() {
+  [ -n "$1" ] || return 1
+  if [ "$1" = "?" ]; then [ -n "$2" ]; else [ "$2" = "$1" ]; fi
 }
 
 # A checkbox list on the terminal: pick <title> <marks> <label>..., where <marks> holds a 0 or 1
-# per label (1: ticked at the start). It draws on /dev/tty, so its result can be captured: after
-# Enter it prints the indices of the ticked labels, one per line. q, Esc or Ctrl-C cancel it
-# (returns 1).
+# per label (1: ticked at the start). It draws on /dev/tty and runs in this shell, not in $(...).
+# After Enter it leaves the indices of the ticked labels in PICKED, one per line; q, Esc or
+# Ctrl-C cancel it (returns 1). Ctrl-C reaches it as a key (stty -isig), like in any full-screen
+# program: as a signal, bash 3.2 can swallow it in `read` and leave the list hanging. Keys typed
+# before the list shows are dropped: an early Enter mustn't confirm a list nobody saw.
+PICKED=""
 pick() {
   local title=$1 marks=$2 n i m key rest size rows=24 cols=80 h w top=0 cur=0 saved ret=0
   shift 2
+  PICKED=""
   n=$#
   local -a lab on
   lab=("$@")
@@ -960,10 +977,14 @@ pick() {
   while [ $i -lt $n ]; do on[i]=0; i=$((i + 1)); done
   { exec 3<>/dev/tty; } 2>/dev/null || return 1
   saved=$(stty -g <&3 2>/dev/null)
+  if stty -echo -icanon min 0 time 0 <&3 2>/dev/null; then cat <&3 >/dev/null 2>&1; fi
+  stty "$saved" <&3 2>/dev/null
   size=$(stty size <&3 2>/dev/null) && case $size in *[0-9]\ [0-9]*) rows=${size% *} cols=${size#* } ;; esac
   h=$n; [ $h -le $((rows - 5)) ] || h=$((rows - 5)); [ $h -ge 1 ] || h=1
   w=$((cols - 8)); [ $w -ge 10 ] || w=10
   pick_restore() { stty "$saved" <&3 2>/dev/null; printf '\033[?25h' >&3; }
+  # A line no wider than the terminal, without a subshell.
+  pick_fit() { printf -v PICK_LINE '%s' "${1:0:$((cols - 1))}"; }
   pick_line() {
     local s=${lab[$1]} box="[ ]"
     [ "${on[$1]}" != 1 ] || box="[x]"
@@ -976,12 +997,13 @@ pick() {
     [ "${1:-}" != again ] || printf '\033[%dA' $((h + 1)) >&3
     while [ $k -lt $((top + h)) ]; do pick_line $k; k=$((k + 1)); done
     k=0; while [ $k -lt $n ]; do [ "${on[k]}" != 1 ] || t=$((t + 1)); k=$((k + 1)); done
-    [ $h = $n ] || more=" (showing $((top + 1))-$((top + h)); move down for more)"
-    printf '\r\033[2K  %s of %s ticked%s\n' "$t" "$n" "$more" >&3
+    [ $h = $n ] || more=", showing $((top + 1))-$((top + h))"
+    pick_fit "  $t of $n ticked$more"; printf '\r\033[2K%s\n' "$PICK_LINE" >&3
   }
-  trap 'pick_restore; exit 130' INT TERM HUP
-  stty -echo <&3 2>/dev/null
-  printf '\033[?25l%s\n  up/down: move   space: tick   a: all or none   enter: go   q: cancel\n' "$title" >&3
+  trap 'pick_restore; echo >&3; exit 130' INT TERM HUP
+  stty -echo -isig <&3 2>/dev/null
+  pick_fit "$title"; printf '\033[?25l%s\n' "$PICK_LINE" >&3
+  pick_fit "  up/down: move   space: tick   a: all or none   enter: go   q: cancel"; printf '%s\n' "$PICK_LINE" >&3
   pick_draw
   while :; do
     key=""
@@ -1007,8 +1029,10 @@ pick() {
   done
   pick_restore
   trap - INT TERM HUP
+  exec 3<&-
   [ $ret = 0 ] || return 1
-  i=0; while [ $i -lt $n ]; do [ "${on[i]}" != 1 ] || echo $i; i=$((i + 1)); done
+  i=0; while [ $i -lt $n ]; do [ "${on[i]}" != 1 ] || PICKED="$PICKED$i
+"; i=$((i + 1)); done
   return 0
 }
 
@@ -1027,8 +1051,9 @@ reconnect_pick() {
   while IFS= read -r line; do list[${#list[@]}]=$line; done <<EOF
 $off
 EOF
-  chosen=$(pick "Reconnect which sessions on $C? These have Remote Control off." "" "${list[@]}") ||
+  pick "Reconnect which sessions on $C? These have Remote Control off." "" "${list[@]}" ||
     { echo "Nothing reconnected."; return 0; }
+  chosen=$PICKED
   while IFS= read -r i; do [ -z "$i" ] || { sel[nsel]=${list[i]}; nsel=$((nsel + 1)); }; done <<EOF
 $chosen
 EOF
@@ -1068,7 +1093,7 @@ EOF
 # Remote Control when the login changes. Sessions that had a link are ticked at the start.
 login_flow() {
   local email=$1 have_prompt=$2 prompt=$3 out a0 a1 before list line n off wid=0 i chosen nsel=0 nl=0
-  local marks="" waited=0 kept old now tab
+  local marks="" waited=0 kept now tab id0 id1
   local -a names labels sel
   tab=$(printf '\t')
   [ -t 0 ] && [ -t 1 ] || die "--login needs a terminal: the sign-in asks you to paste a code from your browser"
@@ -1089,8 +1114,8 @@ login_flow() {
   out=$(remote account) || die "lost the SSH connection to $C"
   account_read "$out"; a1=$ACCT
   [ "$(acct_field "$a1" 1)" = in ] || die "Claude Code on $C still isn't signed in."
-  if [ "$(acct_field "$a0" 1)" = in ] &&
-     [ "$(acct_field "$a1" 2)|$(acct_field "$a1" 3)" = "$(acct_field "$a0" 2)|$(acct_field "$a0" 3)" ]; then
+  id0="$(acct_field "$a0" 2)|$(acct_field "$a0" 3)" id1="$(acct_field "$a1" 2)|$(acct_field "$a1" 3)"
+  if [ "$(acct_field "$a0" 1)" = in ] && [ "$id1" != "|" ] && [ "$id1" = "$id0" ]; then
     say "Still signed in as $(acct_desc "$a1"): the browser signed in with the account Claude Code already had. Nothing changed, and every session keeps its Remote Control. To switch, sign the browser in to the other account (or use a private window), then run this again."
     return 1
   fi
@@ -1111,8 +1136,9 @@ EOF
 $list
 EOF
   echo
-  chosen=$(pick "Reconnect which sessions on $C?" "$marks" "${labels[@]}") ||
+  pick "Reconnect which sessions on $C?" "$marks" "${labels[@]}" ||
     { echo "Nothing reconnected. Later: rc $C -r"; return 0; }
+  chosen=$PICKED
   while IFS= read -r i; do [ -z "$i" ] || { sel[nsel]=${names[i]}; nsel=$((nsel + 1)); }; done <<EOF
 $chosen
 EOF
@@ -1126,8 +1152,7 @@ EOF
     now=$(remote ccstate) || break
     kept=0
     for n in "${sel[@]}"; do
-      old=$(link_in "$before" "$n")
-      [ -z "$old" ] || [ "$(link_in "$now" "$n")" != "$old" ] || kept=$((kept + 1))
+      ! link_kept "$(link_in "$before" "$n")" "$(link_in "$now" "$n")" || kept=$((kept + 1))
     done
     [ $kept -gt 0 ] || break
     [ $waited -gt 0 ] || echo "Waiting for the sessions to drop their old links..."
