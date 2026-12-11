@@ -1,6 +1,6 @@
 ---
 name: other-computers
-description: Start, list, and stop Claude Code Remote Control sessions on the user's other computers with the `rc` shell command. Use when the user wants to run or kick off a task or agent on another machine they name ("start an agent on my desktop to...", "run this on <computer>"), open a session there, see what's running on their other computers, or hand a long job to another machine. Also use to set rc up for a new computer, or when rc reports a problem.
+description: Start, list, stop, and reconnect Claude Code Remote Control sessions on the user's other computers with the `rc` shell command. Use when the user wants to run or kick off a task or agent on another machine they name ("start an agent on my desktop to...", "run this on <computer>"), open a session there, see what's running on their other computers, or hand a long job to another machine; when sessions there went offline in the Claude app or lost Remote Control because the computer's Claude login changed; to set rc up for a new computer; or when rc reports a problem.
 user-invocable: false
 ---
 
@@ -23,6 +23,7 @@ rc <computer> -d <name>            # start in the background with no prompt
 rc <computer>                      # list sessions there, with control URLs
 rc <computer> -s <name>            # show the end of a session's screen: what Claude last said
 rc <computer> -k <name>            # stop a session (only ones you started, or when the user asks)
+rc <computer> -r <name> [-p "<msg>"]  # reconnect a session's Remote Control; -p then sends it a message
 rc ls                              # sessions on every computer the user has set up
 rc doctor <computer>               # end-to-end check that explains how to fix problems
 ```
@@ -36,6 +37,14 @@ tell the user, because the restart cuts off Codex sessions running there. `--no-
 `CODEX_REMOTE='off'` in the computer's settings) runs Codex without remote control, for an account
 that doesn't allow it: the Codex app can't see the session, so give the user the attach command
 rc prints instead.
+
+When the computer's Claude login changes, every Claude Code session there loses Remote Control
+(the list shows `(Remote Control off)`) but keeps running. `rc <computer> -r <name>` reconnects
+one under its own name and prints its new control URL; give the user that URL. Reconnect only the
+sessions the user names. The `-p` message is typed as keys: one line, and a leading `/` or `!`
+runs a command. rc won't type over text left in a session's input box, into an open menu, or into
+a pane in copy mode or with synchronized panes: it exits 2 and says so. Tell the user; don't clear the text or
+close the menu yourself.
 
 If `rc --version` doesn't print an rc version (rc was just installed, or another program is
 called `rc`), use `~/.local/bin/rc` instead.

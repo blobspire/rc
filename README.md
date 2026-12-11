@@ -75,6 +75,7 @@ profile and open a new terminal (or run `~/.local/bin/rc` until you do). To upda
 | `rc devbox` | List sessions on devbox, with their control URLs |
 | `rc devbox -s work` | Show the end of `work`'s screen, to see what Claude last said |
 | `rc devbox -k work` | Stop session `work` |
+| `rc devbox -r work -p "test"` | Reconnect `work`'s Remote Control, then send it a message (see below) |
 | `rc ls` | List sessions on every computer you've used |
 | `rc doctor devbox` | Check devbox end to end and explain how to fix problems (`--codex` checks Codex) |
 
@@ -87,6 +88,27 @@ through tmux (mouse selection, `/copy`), hand copies to the terminal as a clipbo
 that some terminals ignore, macOS Terminal among them. So rc passes each copy to your clipboard
 itself: `pbcopy` on a Mac, `wl-copy`, `xclip` or `xsel` on Linux. This needs python3. When rc
 itself runs over SSH, the copy goes to your terminal instead.
+
+### Reconnecting after a login change
+
+When the Claude login on a computer changes (`/login` to another account or organization), every
+Claude Code session running there drops its Remote Control link, and the session's page in the
+Claude app goes offline. The sessions keep running, background jobs included. `rc devbox` marks
+them `(Remote Control off)`, and `rc devbox -r work` brings one back under the new login, with the
+session's own name (the one set with `/rename`, else the one it started with). Its control URL is
+new. `-p "<message>"` then sends it a one-line message, which also puts it back at the top of
+the app's list. The message is typed as if you typed it, so one starting with `/` runs that
+command and one starting with `!` runs a shell command; tabs and other control characters are
+refused.
+
+rc types into the session for you, so it checks the input box first and presses Enter only once
+the box shows exactly what it typed. It won't type over text you left there (Claude Code's dimmed
+suggestion doesn't count), while a menu or question is open, while the pane is scrolled back in
+tmux's copy mode, or while synchronize-panes would send the keys to other panes too: it exits 2
+and says why. If the box shows something else after typing, rc
+doesn't press Enter; it deletes what it typed only when it can tell the text is its own. rc
+finds sessions through Claude Code's own records of them (`~/.claude/sessions`), trusting a record
+only when tmux agrees that its claude runs in that pane. This needs python3 on that computer.
 
 ### Projects
 
@@ -233,7 +255,9 @@ settings that turn Remote Control off, then starts and stops a test session.
 
 `rc devbox work` runs one short script over SSH. On devbox it writes `~/.rc-sessions/work.sh`,
 which runs `claude --remote-control work` in the start folder, and starts it in a tmux session
-named `work`. Then it reads the session's screen until the control URL appears. Session names
+named `work`. Then it reads the session's screen until the control URL appears. With python3 on
+that computer, the list takes each Claude Code session's current link from Claude Code's records
+instead, so a link that has gone stale doesn't show. Session names
 match exactly, so `rc devbox -k lab` never stops `lab-2`. Nothing runs on the other computer
 between commands except your sessions.
 
