@@ -2,6 +2,42 @@
 # Test double for `claude --remote-control <name> ...`: records its arguments and working
 # folder, then prints what the real one prints. Session names choose the behavior.
 [ "${1:-}" = --version ] && { echo "2.1.316 (Claude Code)"; exit 0; }
+# `claude auth status` and `claude auth login`, keeping the account in ~/account.json. The code
+# pasted into login picks the outcome: "personal" signs in to another account, and a moment later
+# every session's record loses its Remote Control link, as Claude Code drops it (except *sticky*
+# sessions, which never notice); "same" signs in with the account already in use.
+if [ "${1:-}" = auth ]; then
+  acct=$HOME/account.json
+  [ -f "$acct" ] || printf '{"loggedIn": true, "email": "me@work.example", "orgId": "org-work", "orgName": "Work Org", "subscriptionType": "team"}\n' > "$acct"
+  case ${2:-} in
+    status) cat "$acct"; exit 0 ;;
+    login)
+      for a in "$@"; do printf '%s\0' "$a"; done > "$HOME/args-login"
+      printf "Opening browser to sign in…\nIf the browser didn't open, visit:\nhttps://claude.ai/oauth/authorize?fake\nPaste code here if prompted > "
+      IFS= read -r code || exit 1
+      case $code in
+        personal)
+          printf '{"loggedIn": true, "email": "me@home.example", "orgId": "org-home", "orgName": "Home Org", "subscriptionType": "max"}\n' > "$acct"
+          ( trap '' HUP; sleep 2; python3 - "$HOME/.claude/sessions" <<'PY'
+import glob, json, os, sys
+for f in glob.glob(os.path.join(sys.argv[1], "*.json")):
+    try:
+        d = json.load(open(f))
+        if "sticky" not in str(d.get("tmux", "")).split(":")[0]:
+            d["bridgeSessionId"] = None
+            json.dump(d, open(f, "w"))
+    except Exception:
+        pass
+PY
+          ) </dev/null >/dev/null 2>&1 &
+          echo $! > "$HOME/drop.pid" ;;
+        same) ;;
+        *) echo "Login failed: invalid code"; exit 1 ;;
+      esac
+      echo "Signing in…"; echo "Login successful."; exit 0 ;;
+  esac
+  exit 1
+fi
 name=""
 [ "${1:-}" = --remote-control ] && name=${2:-}
 for a in "$@"; do printf '%s\0' "$a"; done > "$HOME/args-$name"
@@ -15,6 +51,10 @@ fi
 # and takes keys; Enter on "/remote-control <name>" connects. Every key it gets goes to
 # keys-<name>, and what its input box holds to buf-<name>.
 #   *live*     connected; its screen still shows an older link than its record
+#   *sticky*   connected, and keeps its link through a login change (see auth above);
+#              *oddsticky* with a link id in a format rc doesn't know, *weirdsticky* with one
+#              that isn't plain letters and digits
+#   *oddheld*  connected with a link id in a format rc doesn't know; drops at a login change
 #   *drop*     Remote Control dropped because the login changed
 #   *draft*    dropped, with unsent text in the input box
 #   *menu*     dropped, with a menu open above the box (it has the keyboard: keys change nothing)
@@ -41,6 +81,10 @@ interactive() {
 "
   case $name in
     *live*) bridge="\"session_TEST_live_record\"" ;;
+    *oddsticky*) bridge='"cse_01OLDSTICKY"' ;;
+    *weirdsticky*) bridge='"odd id!"' ;;
+    *sticky*) bridge="\"session_TEST_sticky_record\"" ;;
+    *oddheld*) bridge='"cse_01OLDHELD"' ;;
     *) hist="$hist● Remote Control disconnected — signed-in claude.ai account or organization changed on this machine
 " ;;
   esac
@@ -125,7 +169,7 @@ interactive() {
 }
 
 case $name in
-  *live*|*drop*|*draft*|*menu*|*renamed*|*semi*|*stuck*|*chatty*|*trunc*|*garble*|*twin*|*oddid*|*slowrec*|\
+  *live*|*sticky*|*oddheld*|*drop*|*draft*|*menu*|*renamed*|*semi*|*stuck*|*chatty*|*trunc*|*garble*|*twin*|*oddid*|*slowrec*|\
   *paste*|*longghost*|*pause*|*lazy*)
     interactive ;;
   *trust*)

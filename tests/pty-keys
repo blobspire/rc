@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+# Test helper: pty-keys <screen-file> [<wait-for> <keys>]... -- <command...>
+# Runs the command on a terminal of its own (PTY_COLS x PTY_ROWS, default 100x40,
+# TERM=xterm-256color), like a person at a keyboard. For each pair, waits up to 30 seconds for
+# <wait-for> to show up in what the command drew since the last pair matched, then types <keys>. Then gives the command up to 60 seconds to
+# exit, saves everything it drew in <screen-file>, and exits with its status (124 if it was still
+# running, 125 if some <wait-for> never showed up).
+import fcntl, os, pty, select, signal, struct, sys, termios, time
+
+screen = sys.argv[1]
+sep = sys.argv.index("--")
+pairs, argv = sys.argv[2:sep], sys.argv[sep + 1:]
+
+os.environ["TERM"] = "xterm-256color"
+pid, m = pty.fork()
+if pid == 0:
+    rows, cols = int(os.environ.get("PTY_ROWS", 40)), int(os.environ.get("PTY_COLS", 100))
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+    os.execvp(argv[0], argv)
+
+out, mark, open_ = b"", 0, True
+
+
+def pump(timeout):
+    global out, open_
+    if open_ and select.select([m], [], [], timeout)[0]:
+        try:
+            b = os.read(m, 65536)
+        except OSError:
+            b = b""
+        if b:
+            out += b
+        else:
+            open_ = False
+    elif not open_:
+        time.sleep(timeout)
+
+
+status = None
+for k in range(0, len(pairs) - 1, 2):
+    want, keys = pairs[k].encode(), pairs[k + 1].encode("utf-8", "surrogateescape")
+    deadline = time.time() + 30
+    while want not in out[mark:] and open_ and time.time() < deadline:
+        pump(0.1)
+    if want not in out[mark:]:
+        status = 125
+        break
+    mark = out.index(want, mark) + len(want)
+    time.sleep(0.3)
+    pump(0)
+    os.write(m, keys)
+
+deadline = time.time() + 60
+while time.time() < deadline:
+    done, st = os.waitpid(pid, os.WNOHANG)
+    if done:
+        while open_:
+            pump(0.1)
+        status = status or (os.waitstatus_to_exitcode(st) if hasattr(os, "waitstatus_to_exitcode") else st >> 8)
+        break
+    pump(0.1)
+else:
+    os.kill(pid, signal.SIGKILL)
+    status = status or 124
+with open(screen, "wb") as fh:
+    fh.write(out)
+sys.exit(status)

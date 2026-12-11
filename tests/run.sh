@@ -388,6 +388,64 @@ if command -v python3 >/dev/null; then
   run box -r rdrop -p $'two\nlines'; check "-r takes one line only" has "must be one line"
   run box -r rdrop -p $'half\rtyped'; check "...with no control characters (a carriage return would press Enter)" has "no tabs or other control characters"
                           check "...and sends nothing" test "$(wc -l < "$R/msgs-rdrop")" = "$N"
+  run box -r;             check "-r without a name, off a terminal, lists the sessions whose Remote Control is off" has "  rdraft"
+                          check "...not the connected ones" lacks "  rlive"
+                          check "...and exits 1" code 1
+  for s in adrop1 adrop2 adrop3 aadrop1 aadrop2; do run box -d $s; done
+  run box -r adrop1 adrop2;  check "-r takes several names" has "All 2 reconnected."
+                          check "...and reconnects each under its own name" test "$(cat "$R/rcname-adrop1")" = adrop1
+                          check "...both of them" test "$(cat "$R/rcname-adrop2")" = adrop2
+                          check "...and exits 0" code 0
+  run box -r adrop3 rdraft;  check "-r with several names says which it left alone" has "Reconnected 1 of 2. Not reconnected (see above): rdraft"
+                          check "...and why" has "has text in its input box"
+                          check "...and exits 2" code 2
+  # On a terminal, -r with no name ticks sessions in a list: the dropped ones, sorted, cursor on the first.
+  pty() { # pty <wait for> <keys> ... -- <rc arguments>: rc on a terminal of its own, typing the keys
+    local a=""; while [ "$1" != -- ]; do a="$a$(printf '%s\037' "$1")"; shift; done; shift
+    local IFS=$'\037'
+    # shellcheck disable=SC2086  # split on the unit separator: each pair item is one word
+    python3 "$ROOT/tests/pty-keys" "$T/screen" $a -- "$RUN_BASH" "$ROOT/rc" "$@"; CODE=$?
+    OUT=$(cat "$T/screen" 2>/dev/null)
+  }
+  # pty_tty: the same, then reports rc's exit code and whether the terminal echoes and edits lines.
+  pty_tty() {
+    local a=""; while [ "$1" != -- ]; do a="$a$(printf '%s\037' "$1")"; shift; done; shift
+    local IFS=$'\037'
+    # shellcheck disable=SC2086,SC2016
+    python3 "$ROOT/tests/pty-keys" "$T/screen" $a -- sh -c 'trap : INT; "$@"; echo "RC_EXIT:$?"
+      stty -a | tr " " "\n" | grep -xE -- "-?(echo|icanon)" | sed "s/^/TTY:/"' sh "$RUN_BASH" "$ROOT/rc" "$@"
+    CODE=$?; OUT=$(cat "$T/screen" 2>/dev/null)
+  }
+  pty_tty "enter: go" "q" -- box -r
+                          check "the list shows a dropped session unticked" has "[ ] aadrop1"
+                          check "...and q cancels it" has "Nothing reconnected."
+                          check "...typing into nothing" test -z "$(keys aadrop1)$(keys aadrop2)"
+                          check "...and gives the terminal back: echo on" has "TTY:echo"
+                          check "...line editing on" has "TTY:icanon"
+                          check "...and the cursor shown again" has $'\e[?25h'
+  pty_tty "enter: go" $'\003' -- box -r
+                          check "Ctrl-C cancels the list" has "RC_EXIT:130"
+                          check "...and gives the terminal back too" eval 'has "TTY:echo" && has "TTY:icanon"'
+                          check "...typing into nothing" test -z "$(keys aadrop1)$(keys aadrop2)"
+  pty "enter: go" $'\e' -- box -r
+                          check "Esc cancels it" has "Nothing reconnected."
+  pty "enter: go" $'aa\r' -- box -r
+                          check "a ticks all, a again none" has "Nothing ticked, so nothing reconnected."
+  pty "enter: go" $'\e[B \r' -- box -r
+                          check "down, space and Enter tick the second one and go" has "[x] aadrop2"
+                          check "...which is reconnected" has "Reconnected 'aadrop2' on box as 'aadrop2'"
+                          check "...and only that one" test -z "$(keys aadrop1)"
+                          check "...and exits 0" code 0
+  # A list taller than the terminal scrolls, and no line is wider than it (a wrapped line would
+  # throw off the redraw).
+  for s in a0drop1 a0drop2 a0drop3 a0drop4 a0drop5 a0drop6 a0drop7; do run box -d $s; done
+  PTY_ROWS=10 PTY_COLS=40 pty "ticked" $'jjjjjx\r' -- box -r
+                          check "a list that scrolls ticks the row the cursor is on" has "Reconnected 'a0drop6'"
+                          check "...and only that one" test -z "$(keys a0drop1)$(keys a0drop2)$(keys a0drop5)$(keys a0drop7)"
+                          check "...and says which rows it shows" has "showing 2-6"
+  W=$(python3 -c 'import re, sys; t = open(sys.argv[1], "rb").read().decode("utf-8", "replace").split("Reconnected")[0]
+print(max(len(l) for l in re.split(r"[\r\n]", re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", t))))' "$T/screen")
+                          check "...no line of it wider than the terminal" test "$W" -lt 40
 else
   echo "skipped the reconnect tests: no python3"
 fi
@@ -398,6 +456,52 @@ run ls;                 check "rc ls lists every computer" has "vpnbox:"
 run doctor box;         check "doctor passes on a working computer" has "All good"
                         check "...and exits 0" code 0
 run doctor deadbox;     check "doctor reports SSH failure" has "can't SSH"
+
+# --- signing in to another account (--login) -------------------------------------------------
+if command -v python3 >/dev/null; then
+  fresh() {  # the work account, and sessions that have (or, ldrop, lost) Remote Control
+    # A sign-in from the last test may still be about to drop links: let it finish first.
+    while kill -0 "$(cat "$R/drop.pid" 2>/dev/null)" 2>/dev/null; do sleep 0.2; done
+    TMUX_TMPDIR=$RC_TEST_TMUX tmux kill-server >/dev/null 2>&1; sleep 0.5
+    rm -f "$R/account.json" "$R"/keys-l* "$R"/msgs-l*
+    for s in llive lsticky ldrop loddsticky loddheld lweirdsticky; do run box -d $s; done
+  }
+  fresh
+  run box --login;        check "--login needs a terminal" has "needs a terminal"
+                          check "...and exits 1" code 1
+  run box --email a@b.example; check "--email goes only with --login" has "--email goes with --login"
+  run box --login llive;  check "--login takes no session names" has "takes no session names"
+  pty "Paste code" $'same\r' -- box --login
+                          check "--login says which account it starts from" has "signed in as me@work.example (Work Org, team plan)"
+                          check "...notices when the browser signed in with that same account" has "Still signed in as me@work.example"
+                          check "...exits 1" code 1
+                          check "...and types into no session" test -z "$(keys llive)$(keys lsticky)$(keys ldrop)"
+  pty "Paste code" $'personal\r\r' "enter: go" "q" -- box --login
+                          check "a key typed before the list shows doesn't answer it" has "Nothing reconnected. Later: rc box -r"
+                          check "...so nothing was typed into the sessions" test -z "$(keys llive)$(keys loddheld)"
+  fresh
+  # shellcheck disable=SC2016  # the quote and $(...) are the point: they must reach claude intact
+  EM='o'"'"'k$(id)@home.example'
+  pty "Paste code" $'personal\r' "enter: go" $'\r' -- box --login --email "$EM"
+                          check "--login fills in the email it was given, quotes and all" args_are login auth login --email "$EM"
+                          check "...says which account it signed in to" has "Now signed in as me@home.example (Home Org, max plan)"
+                          check "...ticks the sessions that had Remote Control" has "[x] llive"
+                          check "...but not one whose link was already off" has "[ ] ldrop"
+                          check "...waits for Claude Code to drop the old link, then reconnects" has "Reconnected 'llive' on box as 'llive'"
+                          check "...with its new link" has "session_TEST_RC_llive"
+                          check "...and tells it what changed" grep -q "now uses me@home.example (Home Org, max plan)" "$R/msgs-llive"
+                          check "...leaves alone a session that still has its old link" has "still has the Remote Control link it had before the sign-in"
+                          check "...typing nothing into it" test -z "$(keys lsticky)"
+                          check "...even when that link's id is in a format rc doesn't know" test -z "$(keys loddsticky)"
+                          check "...or isn't plain letters and digits" test -z "$(keys lweirdsticky)"
+                          check "...while one in such a format that did drop is reconnected" has "Reconnected 'loddheld' on box as 'loddheld'"
+                          check "...or into the unticked one" test -z "$(keys ldrop)"
+                          check "...sums up" has "Reconnected 2 of 5. Not reconnected (see above): loddsticky, lsticky, lweirdsticky"
+                          check "...and exits 2" code 2
+  printf '{"loggedIn": true}\n' > "$R/account.json"
+  pty "Paste code" $'same\r' "enter: go" "q" -- box --login
+                          check "an account with no id or email to compare isn't taken for the same one" has "Nothing reconnected. Later"
+fi
 
 # --- the skill must not take over Claude Code's /rc -------------------------------------------
 OUT=$(awk 'NR == 1 && /^---$/ { f = 1; next } f && /^---$/ { exit } f' "$ROOT/skills/other-computers/SKILL.md"); CODE=0
