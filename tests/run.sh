@@ -427,6 +427,9 @@ if command -v python3 >/dev/null; then
                           check "Ctrl-C cancels the list" has "RC_EXIT:130"
                           check "...and gives the terminal back too" eval 'has "TTY:echo" && has "TTY:icanon"'
                           check "...typing into nothing" test -z "$(keys aadrop1)$(keys aadrop2)"
+  PTY_PAUSE=2.5 pty "enter: go" "q" -- box -r
+                          check "the list waits for a key, past its one-second wake-ups" has "Nothing reconnected."
+                          check "...and doesn't end as if Ctrl-C was pressed" code 0
   pty "enter: go" $'\e' -- box -r
                           check "Esc cancels it" has "Nothing reconnected."
   pty "enter: go" $'aa\r' -- box -r
