@@ -83,6 +83,8 @@ check "a name is made from the prompt" has "Started 'fix-the-flaky-login-tests'"
 run box -p "Fix the flaky login tests again"
 check "made-up names don't collide" has "Started 'fix-the-flaky-login-tests-2'"
 OUT=$(printf 'task from stdin\n' | "$RUN_BASH" "$ROOT/rc" box piped -p - 2>&1); CODE=$?
+# shellcheck disable=SC2016  # eval expands it
+check "other users can't read the prompts" eval 'ls -ld "$R/.rc-sessions" | grep -q "^drwx------"'
 check "-p - reads the prompt from stdin" args_are piped --remote-control piped --permission-mode auto -- "task from stdin"
 run box tricky -p "another task"
 check "a prompt for an existing name isn't sent" has "NOT sent"
@@ -188,6 +190,7 @@ run vpnbox;             check "the network hook runs when SSH fails" has "hook s
                         check "...and then rc works" has "vpnbox:"
 touch "$RC_TEST_DOWN/deadbox"
 run deadbox;            check "unreachable without a hook explains NET" has "set NET in"
+check "...and shows ssh's own error" has "ssh said: ssh: connect to host deadbox port 22: Operation timed out"
                         check "...and exits 1" code 1
 printf 'SSH_HOST=box\n' > "$T/config/computers/alias"
 run alias -d via-alias; check "SSH_HOST is used" has "Started 'via-alias' on alias"

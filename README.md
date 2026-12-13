@@ -12,9 +12,9 @@ Control URL: https://claude.ai/code/session_01AbC...
 Attach: rc devbox fix-tests
 ```
 
-`rc` connects to the computer over SSH and starts
-[`claude --remote-control`](https://code.claude.com/docs/en/remote-control) inside tmux there.
-The session keeps running when you close your laptop, and it shows up in your session list on
+[Remote Control](https://code.claude.com/docs/en/remote-control) is Claude Code's way to drive a
+running session from claude.ai or the Claude app. `rc` connects to the computer over SSH and starts
+`claude --remote-control` inside tmux there. The session keeps running when you close your laptop, and it shows up in your session list on
 claude.ai and in the Claude app, so you can check on it and steer it from anywhere.
 
 - **One command from a cold laptop.** If the computer is only reachable over a VPN or tunnel,
@@ -26,9 +26,14 @@ claude.ai and in the Claude app, so you can check on it and steer it from anywhe
 - **Agents can use it too.** The included Claude Code skill lets Claude start sessions on your
   other computers: "start an agent on devbox to profile the import job".
 - **Claude Code or Codex.** Add `--codex` to run Codex instead, and drive it from the Codex app.
+- **Permissions stay on.** Sessions start in Claude Code's auto mode, where a classifier blocks
+  risky actions. rc never skips permissions unless you set that flag yourself
+  (see [Auto mode](#auto-mode)).
 - **Catches the usual snags.** It prints the control URL, and it tells you when a session is
   stuck on Claude Code's "trust this folder" question, isn't logged in, or can't use Remote
   Control. `rc doctor` checks a computer end to end.
+
+rc is an independent project, not affiliated with Anthropic or OpenAI.
 
 ## Set it up
 
@@ -56,7 +61,7 @@ profile and open a new terminal (or run `~/.local/bin/rc` until you do). To upda
 - **This computer:** macOS or Linux with `bash` and `ssh`.
 - **Each other computer:** macOS or Linux that `ssh <computer>` reaches without a password
   prompt (key-based login), with `tmux` and [Claude Code](https://code.claude.com/docs/en/setup)
-  2.1.51 or later installed.
+  2.1.126 or later installed.
 - **Claude login on each computer:** a claude.ai account on Pro, Max, Team, or Enterprise.
   Remote Control doesn't work with API keys, Bedrock, Vertex, or Foundry. On Team and Enterprise,
   an Owner has to turn Remote Control on in the
@@ -105,7 +110,10 @@ refused. `rc devbox -r` with no name lists the sessions whose Remote Control is 
 checkboxes (up/down, space to tick, `a` for all, Enter to go), and `rc devbox -r work api`
 reconnects several.
 
-`rc devbox --login` does the whole switch. It says which claude.ai account Claude Code on devbox
+`rc devbox --login` does the whole switch, for people with separate work and personal accounts.
+Each account's own limits and terms still apply. rc never sees your password, code or token: the
+sign-in is Claude Code's own. Reconnecting a session makes its conversation available to the new
+account, so untick the ones that should stay with the old one. It says which claude.ai account Claude Code on devbox
 uses and runs Claude Code's sign-in there: open the link it prints, sign in, and paste the code
 back. Your browser signs in with the claude.ai account it is already using, so switch accounts
 there first or open the link in a private window; `--email <address>` fills in the sign-in page.
@@ -123,6 +131,10 @@ and says why. If the box shows something else after typing, rc
 doesn't press Enter; it deletes what it typed only when it can tell the text is its own. rc
 finds sessions through Claude Code's own records of them (`~/.claude/sessions`), trusting a record
 only when tmux agrees that its claude runs in that pane. This needs python3 on that computer.
+
+`-r`, `--login` and the list read Claude Code's session records and screen, which aren't a public
+interface. A Claude Code update can break them until rc catches up; starting, attaching to and
+stopping sessions don't depend on them.
 
 ### Projects
 
@@ -212,6 +224,9 @@ Anyone who can use your Claude account can drive these sessions from claude.ai, 
 computer's access. Keep your account secured, and consider
 [Trusted Devices](https://code.claude.com/docs/en/remote-control#trusted-devices).
 
+On a computer you share, other people can see a session's first prompt in the process list (`ps`)
+while it runs. Keep secrets out of prompts.
+
 ## Networks
 
 Most computers need nothing here. If a computer is only reachable over a VPN or tunnel, give it a
@@ -281,6 +296,10 @@ between commands except your sessions.
 ~/.local/share/rc/install.sh --uninstall
 rm -rf ~/.local/share/rc ~/.config/rc
 ```
+
+On each other computer, stop its sessions (`rc <computer> -k <name>`) before you uninstall, then
+delete `~/.rc-sessions` there. `~/rc` is the default start folder; delete it only if you don't need
+what your sessions left in it.
 
 ## License
 
