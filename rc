@@ -150,15 +150,18 @@ remember() {
 EOF
 }
 
-reach() { ssh -o BatchMode=yes -o ConnectTimeout="${1:-6}" "$SSH_HOST" true </dev/null >/dev/null 2>&1; }
+# reach [seconds] [file for ssh's own error]. A file, not $(...): with ControlPersist, ssh leaves a
+# background process holding stderr open, and $(...) would wait for it.
+reach() { ssh -o BatchMode=yes -o ConnectTimeout="${1:-6}" "$SSH_HOST" true </dev/null >/dev/null 2>"${2:-/dev/null}"; }
 
 # Make sure SSH works, running the computer's network hook only if it doesn't.
 net_up() {
-  reach 6 && return 0
-  [ -n "$NET" ] || die "can't reach $C over SSH. Check that 'ssh -o BatchMode=yes $SSH_HOST true' works (key-based login, no password prompt). If $C is only reachable over a VPN or tunnel, set NET in $CFILE (see the README)."
-  say "$C isn't reachable; running its network hook"
-  local log
+  local log why
   log=$(mktemp "${TMPDIR:-/tmp}/rc-net.XXXXXX") || die "mktemp failed"
+  if reach 6 "$log"; then rm -f "$log"; return 0; fi
+  why=$(tail -n 1 "$log" | tr -d '\r')
+  [ -n "$NET" ] || { rm -f "$log"; die "can't reach $C over SSH. Check that 'ssh -o BatchMode=yes $SSH_HOST true' works (key-based login, no password prompt). If $C is only reachable over a VPN or tunnel, set NET in $CFILE (see the README).${why:+ ssh said: $why}"; }
+  say "$C isn't reachable; running its network hook"
   if ! sh -c "$NET" >"$log" 2>&1; then
     sed 's/^/  /' "$log" >&2; rm -f "$log"
     die "the network hook failed: $NET"
@@ -643,7 +646,8 @@ start)
     if [ "$mk" = 1 ]; then mkdir -p "$d" || { echo "error couldn't create $d"; return 0; }; echo "made $d"
     else echo "error nodir $d"; return 0; fi
   fi
-  mkdir -p "$S" || { echo "error couldn't create $S"; return 0; }
+  # Prompts are kept here, so other users of this computer can't look inside.
+  { mkdir -p "$S" && chmod 700 "$S"; } || { echo "error couldn't create $S"; return 0; }
   rchost="" marker=$agent
   if [ "$agent" = codex ] && [ "$rcmode" = off ]; then
     # No remote control: the session lives only in tmux. Keep it off Codex's background server
@@ -752,8 +756,8 @@ doctor)
     echo "bin $claude"
     v=$($t "$claude" --version </dev/null 2>/dev/null | head -n 1 | awk '{print $1}')
     echo "ok Claude Code ${v:-?} at $claude"
-    if [ -n "$v" ] && [ "$(printf '2.1.51\n%s\n' "$v" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" != 2.1.51 ]; then
-      echo "fail Claude Code $v is too old for Remote Control (needs 2.1.51 or later). Update it: claude update"
+    if [ -n "$v" ] && [ "$(printf '2.1.126\n%s\n' "$v" | sort -t. -k1,1n -k2,2n -k3,3n | head -n 1)" != 2.1.126 ]; then
+      echo "fail Claude Code $v is too old for rc (needs 2.1.126 or later). Update it: claude update"
     fi
   else
     echo "fail Claude Code isn't installed (or rc can't find it). Install it: curl -fsSL https://claude.ai/install.sh | bash"
