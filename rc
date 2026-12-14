@@ -408,6 +408,8 @@ for line in raw:
             i += 1
     rows.append(out + [(c, dim) for c in line[pos:]])
 plain = ["".join(c for c, _ in r) for r in rows]
+while plain and not plain[-1].strip():
+    plain.pop()  # rows below a short screen: a menu there isn't in the pane's last rows
 rule = lambda s: s.startswith("\u2500")
 box = None
 for i in range(len(plain) - 1, 0, -1):  # the input box: a rule, the prompt line (maybe wrapped), a rule
