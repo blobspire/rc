@@ -373,8 +373,8 @@ PY
 
 # What's in a Claude Code pane's input box: "ready" (empty, or only the dimmed suggestion Claude
 # Code offers), "text <what's typed>", "mixed <what's typed>" (dimmed text before or among it,
-# which a suggestion never is), "dialog" (a menu or question has the keyboard), "copymode", or
-# "nobox".
+# which a suggestion never is), "dialog" (a menu or question has the keyboard), "account" (that
+# question is which account to continue with), "copymode", "syncpanes", or "nobox".
 cc_input() {
   python3 - "$1" <<'PY' 2>/dev/null || echo nobox
 import re, subprocess, sys
@@ -408,6 +408,8 @@ for line in raw:
             i += 1
     rows.append(out + [(c, dim) for c in line[pos:]])
 plain = ["".join(c for c, _ in r) for r in rows]
+while plain and not plain[-1].strip():
+    plain.pop()  # rows below a short screen: a menu there isn't in the pane's last rows
 rule = lambda s: s.startswith("\u2500")
 box = None
 for i in range(len(plain) - 1, 0, -1):  # the input box: a rule, the prompt line (maybe wrapped), a rule
@@ -432,7 +434,11 @@ if box:
 else:
     menu = has_hint(plain[-25:])
 if menu:
-    sys.exit(print("dialog"))
+    # After a login change, Claude Code 2.1.339 and later asks which account to go on with, below
+    # the last rule and in place of the box. The same words further up are the conversation.
+    last = max((k for k, s in enumerate(plain) if rule(s)), default=-1)
+    asks = " ".join(" ".join(plain[last + 1:]).split())
+    sys.exit(print("account" if asks.startswith("This session belongs to another account") else "dialog"))
 if not box:
     sys.exit(print("nobox"))
 i, j = box
@@ -570,8 +576,9 @@ reconnect)
     if [ "$old" = "?" ]; then [ "$b" = - ] || { echo "warn nodrop"; return 0; }
     elif [ "$raw" = "$old" ]; then echo "warn nodrop"; return 0; fi
   fi
+  st=$(cc_input "$p")
+  [ "$st" != account ] || { echo "warn account"; return 0; }
   if [ "$b" = - ]; then
-    st=$(cc_input "$p")
     case $st in
       ready) ;;
       text\ *|mixed\ *) echo "warn draft $(box_shows "$st")"; return 0 ;;
@@ -605,7 +612,22 @@ reconnect)
   [ -n "$msg" ] || return 0
   st=$(cc_input "$p")
   case $st in
-    ready) if r=$(cc_type "$p" "$msg"); then echo "sent"; else echo "msgwarn ${r#error }"; fi ;;
+    ready)
+      r=$(cc_type "$p" "$msg") || { echo "msgwarn ${r#error }"; return 0; }
+      # The first message after a login change can make Claude Code ask which account to go on
+      # with, which turns Remote Control off again. It asks at once, so a few seconds show it.
+      i=0
+      while [ $i -lt 10 ]; do
+        sleep 0.5; i=$((i + 1))
+        [ "$(cc_input "$p")" != account ] || { echo "warn account sent"; return 0; }
+      done
+      b=$(cc_sessions | awk -F'\t' -v n="$name" '$1 == n { print $3; exit }')
+      if [ "$b" = - ]; then
+        echo "warn offagain"
+        tmux capture-pane -p -J -S -40 -t "$p" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 12 | sed 's/^/pane /'
+        return 0
+      fi
+      echo "sent" ;;
     text\ *|mixed\ *) echo "msgwarn draft $(box_shows "$st")" ;;
     *) echo "msgwarn $st" ;;
   esac
@@ -886,6 +908,18 @@ EOF
     dialog)
       say "'$name' on $C is showing a menu or question, so rc didn't type into it. Answer it (attach: rc $C $name), then run this again."
       return 2 ;;
+    account*)
+      if [ "$warning" = account ]; then
+        say "'$name' on $C is NOT reconnected: Claude Code is asking which account to continue it with (\"This session belongs to another account\"), so rc typed nothing."
+      else
+        say "'$name' on $C is NOT reconnected: rc's message made Claude Code ask which account to continue it with (\"This session belongs to another account\"), and Remote Control went off again."
+      fi
+      say "That question is still open. Don't press Enter (Exit is the highlighted choice) or Esc there: both exit Claude Code, which stops the session and its background jobs."
+      say "Attach and pick another choice (rc $C $name), then run this again: rc $C -r $name"
+      return 2 ;;
+    offagain)
+      say "'$name' on $C is NOT reconnected: Remote Control went off again after rc sent your message. Its screen (attach to look: rc $C $name):"
+      printf '%s' "$screen" >&2; return 2 ;;
     nobox)
       say "rc couldn't find the input box on the screen of '$name', so it didn't type anything. Look at it: rc $C -s $name"
       return 2 ;;

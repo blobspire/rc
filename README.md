@@ -123,6 +123,16 @@ Enter waits for Claude Code to drop their old links, reconnects each, and sends 
 note naming the new account, since what belongs to the old one (Claude Docs, artifacts, claude.ai
 connectors) may need sharing or signing in again; `-p "<message>"` sends yours instead.
 
+On its first message after a login change, Claude Code 2.1.339 or later can ask which account to
+continue the conversation with ("This session belongs to another account"), and Remote Control
+goes off again until you answer. rc watches for that question for about 5 seconds after sending a
+message. If it opens, or was already open, rc doesn't answer it: it says the session is not
+reconnected and exits 2. **Enter and Esc both exit Claude Code there**, which stops the session
+and its background jobs, so attach (`rc devbox work`), move to another choice, then run
+`rc devbox -r work` again. A plain `-r` sends no message, so it can't see the question coming: the
+session shows as reconnected, and the question opens on your first message. A session that is busy
+when rc sends the message may also ask only later.
+
 rc types into the session for you, so it checks the input box first and presses Enter only once
 the box shows exactly what it typed. It won't type over text you left there (Claude Code's dimmed
 suggestion doesn't count), while a menu or question is open, while the pane is scrolled back in

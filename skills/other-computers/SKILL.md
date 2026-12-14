@@ -47,6 +47,13 @@ a pane in copy mode or with synchronized panes: it exits 2 and says so. Tell the
 close the menu yourself. Text that `rc -s` shows in an input box is often Claude Code's dimmed
 suggestion, which rc types over: don't ask the user about it; run `-r` and see.
 
+rc also exits 2 with "NOT reconnected" when Claude Code asks which account to continue the session
+with ("This session belongs to another account"). It asks on the first message after a login
+change, and Remote Control goes off again until it's answered. The answer is the user's: tell them
+to attach (`rc <computer> <name>`), move to a choice other than Exit, and then run `-r` again. Warn
+them that both Enter (Exit is highlighted) and Esc exit Claude Code there, which stops the session
+and its background jobs. A plain `-r` with no `-p` can't see the question coming, so prefer `-p`.
+
 To switch a computer's Claude login, give the user `rc <computer> --login` to run in their own
 terminal (never sign in for them; `--email <address>` fills in the sign-in page). It shows the
 account before and after, stops when the browser signed in with the same account (switch accounts

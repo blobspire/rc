@@ -71,9 +71,14 @@ fi
 #   *slowrec*  dropped; its record is missing for 2 s while it reconnects
 #   *paste*    dropped; a dimmed paste placeholder stays in the box ahead of anything typed
 #   *longghost* dropped; its dimmed suggestion is long enough to wrap onto a second row
+#   *acct*     dropped; the first message makes it ask which account to continue with, which drops
+#              the new link too. Enter then takes the highlighted choice, and Esc does the same: it exits
+#   *askopen*  dropped, with that question already open
+#   *asktalk*  dropped; its conversation quotes that question, above a menu that is open
+#   *offagain* dropped; a message drops the new link again, with no question
 interactive() {
   local rule="────────────────────────────────────────" buf="" ghost="yes go ahead" menu="" hist c arg
-  local jname=derived-name jsrc=derived bridge=null where js="$HOME/.claude/sessions/$$.json" kids="" paste=""
+  local ask="" jname=derived-name jsrc=derived bridge=null where js="$HOME/.claude/sessions/$$.json" kids="" paste=""
   where=$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}:#{window_id}.#{pane_id}')
   mkdir -p "$HOME/.claude/sessions"
   hist="  /remote-control is active · Continue here, on your phone, or at
@@ -93,6 +98,13 @@ interactive() {
   case $name in *longghost*) ghost=$(printf 'go on and do the next step %.0s' 1 2 3 4 5 6 7 8 9 10) ;; esac
   case $name in *renamed*) jname="Renamed Title" jsrc=user ;; *semi*) jname="ends with;" jsrc=user ;; esac
   case $name in *menu*) menu=1; hist="$hist  Settings  Status  Config
+  ←/→ to switch · esc to close
+" ;; esac
+  case $name in *askopen*) ask=1 ;; *asktalk*) menu=1; hist="$hist$rule
+  This session belongs to another account
+● That is the question it showed.
+$rule
+  Settings  Status  Config
   ←/→ to switch · esc to close
 " ;; esac
   case $name in *chatty*) hist="$hist● Which one? Use the arrow keys to navigate, then press Enter to confirm.
@@ -116,6 +128,12 @@ interactive() {
   draw() {
     printf '%s' "$buf" > "$HOME/buf-$name"
     printf '\033[H\033[2J%s%s\n' "$hist" "$rule"
+    if [ -n "$ask" ]; then
+      printf '  %s\n' "This session belongs to another account" "" "Started as    me@work.example" \
+        "Logged in as  me@home.example (Home Org)" "" "❯ Exit Claude Code" "  Change login" \
+        "  Copy to me@home.example (Home Org) and continue" "" "enter to confirm · esc to exit"
+      return
+    fi
     if [ -n "$paste" ]; then printf '❯\302\240\033[2m%s\033[0m%s\n' "$paste" "$buf"
     elif [ -n "$buf" ]; then printf '❯\302\240%s\n' "$buf"
     elif [ -n "$ghost" ]; then printf '❯\302\240\033[2m%s\033[0m\n' "$ghost"
@@ -130,6 +148,7 @@ interactive() {
       *lazy*) [ -e "$HOME/slept-$name" ] || { touch "$HOME/slept-$name"; sleep 2.5; } ;;
       *pause*) [ ${#buf} != 4 ] || [ -e "$HOME/slept-$name" ] || { touch "$HOME/slept-$name"; sleep 2.5; } ;;
     esac
+    [ -z "$ask" ] || { case $c in ""|$'\033') exit 0 ;; esac; continue; }
     [ -z "$menu" ] || continue
     case $c in
       $'\177'|$'\010') buf=${buf%?} ;;
@@ -154,9 +173,16 @@ interactive() {
   https://claude.ai/code/${bridge//\"/}
 " ;;
             esac ;;
-          ?*) printf '%s\n' "$buf" >> "$HOME/msgs-$name"; hist="$hist❯ $buf
+          ?*)
+            case $name in
+              *acct*) ask=1 bridge=null; record; hist="$hist❯ $buf
+" ;;
+              *)
+                case $name in *offagain*) bridge=null; record ;; esac
+                printf '%s\n' "$buf" >> "$HOME/msgs-$name"; hist="$hist❯ $buf
 ● Got it.
 " ;;
+            esac ;;
         esac
         buf="" ;;
       *)
@@ -170,7 +196,7 @@ interactive() {
 
 case $name in
   *live*|*sticky*|*oddheld*|*drop*|*draft*|*menu*|*renamed*|*semi*|*stuck*|*chatty*|*trunc*|*garble*|*twin*|*oddid*|*slowrec*|\
-  *paste*|*longghost*|*pause*|*lazy*)
+  *paste*|*longghost*|*pause*|*lazy*|*acct*|*askopen*|*asktalk*|*offagain*)
     interactive ;;
   *trust*)
     echo " Quick safety check: Is this a project you created or one you trust?"
