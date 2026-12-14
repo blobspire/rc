@@ -61,7 +61,7 @@ run box -d alpha;       check "start detached" code 0
                         check "start prints the control URL" has "https://claude.ai/code/session_TEST_alpha"
                         check "start prints how to attach" has "Attach: rc box alpha"
                         check "default folder ~/rc is created and used" test "$(cat "$R/cwd-alpha")" = "$R/rc"
-                        check "auto mode is on by default" args_are alpha --remote-control alpha --permission-mode auto
+                        check "auto mode is on by default" args_are alpha --remote-control alpha --name alpha --permission-mode auto
 run box -d alpha;       check "starting it again reattaches" has "'alpha' is already running"
                         check "reattach still shows the URL" has "session_TEST_alpha"
 run box;                check "list shows the session and URL" has "session_TEST_alpha"
@@ -75,7 +75,7 @@ run box -d check email; check "multi-word names become one" has "Started 'check-
 P=$'-starts with a dash, "double" and \'single\' quotes, $HOME, `backticks`, \\ and\na second line'
 run box -d tricky -p "$P"
 check "prompt with quotes, \$, backticks, newline arrives intact" \
-  args_are tricky --remote-control tricky --permission-mode auto -- "$P"
+  args_are tricky --remote-control tricky --name tricky --permission-mode auto -- "$P"
 run box -s tricky;      check "-s shows the end of a session's screen" has "session_TEST_tricky"
 run box -s nope;        check "-s on a missing session exits 1" code 1
 run box -p "Fix the flaky login tests, then open a PR"
@@ -85,14 +85,18 @@ check "made-up names don't collide" has "Started 'fix-the-flaky-login-tests-2'"
 OUT=$(printf 'task from stdin\n' | "$RUN_BASH" "$ROOT/rc" box piped -p - 2>&1); CODE=$?
 # shellcheck disable=SC2016  # eval expands it
 check "other users can't read the prompts" eval 'ls -ld "$R/.rc-sessions" | grep -q "^drwx------"'
-check "-p - reads the prompt from stdin" args_are piped --remote-control piped --permission-mode auto -- "task from stdin"
+check "-p - reads the prompt from stdin" args_are piped --remote-control piped --name piped --permission-mode auto -- "task from stdin"
 run box tricky -p "another task"
 check "a prompt for an existing name isn't sent" has "NOT sent"
 check "...and exits 1" code 1
 run box -d planner -p "plan it"
 RC_ARGS="--permission-mode plan --effort high" run box -d planner2
 check "RC_ARGS replaces the default permission mode" \
-  args_are planner2 --remote-control planner2 --permission-mode plan --effort high
+  args_are planner2 --remote-control planner2 --name planner2 --permission-mode plan --effort high
+RC_ARGS="--name mine" run box -d planner3
+check "a --name in RC_ARGS is kept" args_are planner3 --remote-control planner3 --permission-mode auto --name mine
+touch "$R/no-name-flag"; run box -d planner4; rm -f "$R/no-name-flag"
+check "a Claude Code without --name starts without it" args_are planner4 --remote-control planner4 --permission-mode auto
 
 # --- things that need a person ------------------------------------------------------------
 run box -d needs-trust; check "trust question is detected" has "waiting for you to trust"
@@ -128,7 +132,7 @@ run box api -p "Tidy the readme"
 check "project with a prompt: named from the prompt" has "Started 'tidy-the-readme'"
 check "...in the project" test "$(cat "$R/cwd-tidy-the-readme")" = "$R/rc/api"
 run box api docs -p "Write docs"
-check "project, name, and prompt" args_are docs --remote-control docs --permission-mode auto -- "Write docs"
+check "project, name, and prompt" args_are docs --remote-control docs --name docs --permission-mode auto -- "Write docs"
 check "...in the project" test "$(cat "$R/cwd-docs")" = "$R/rc/api"
 run box -d nosuch thing; check "a word that isn't a folder is part of the name" has "Started 'nosuch-thing'"
                         check "...in the start folder" test "$(cat "$R/cwd-nosuch-thing")" = "$R/rc"
@@ -277,7 +281,7 @@ run box;                check "the list marks Codex sessions" has "Codex: in the
 run box -k cx;          check "codex sessions stop the same way" has "Stopped 'cx'"
 printf "AGENT=codex\n" > "$T/config/computers/cxbox"
 run cxbox -d by-setting; check "AGENT=codex in settings picks Codex" args_are by-setting -c check_for_update_on_startup=false --remote unix:// --approve-for-me
-run cxbox -d by-flag --claude; check "--claude beats the setting" args_are by-flag --remote-control by-flag --permission-mode auto
+run cxbox -d by-flag --claude; check "--claude beats the setting" args_are by-flag --remote-control by-flag --name by-flag --permission-mode auto
 printf "AGENT=gpt\n" > "$T/config/computers/badagent"
 run badagent -d x;      check "a bad AGENT is an error" has "AGENT must be claude or codex"
 echo "$R/rc" > "$R/untrusted-dirs"
@@ -488,6 +492,14 @@ run doctor deadbox;     check "doctor reports SSH failure" has "can't SSH"
 
 # --- signing in to another account (--login) -------------------------------------------------
 if command -v python3 >/dev/null; then
+  link_of() {  # the Remote Control link in a session's record, empty when off
+    python3 -c 'import glob, json, os, sys
+for f in glob.glob(sys.argv[1] + "/.claude/sessions/*.json"):
+    try: d = json.load(open(f)); os.kill(d["pid"], 0)
+    except Exception: continue  # an earlier test left it
+    if str(d.get("tmux")).split(":")[0] == sys.argv[2]: print(d.get("bridgeSessionId") or "")' "$R" "$1"
+  }
+  lacks_keys() { local k=$1 s; shift; for s in "$@"; do case $(keys "$s") in *"$k"*) return 1 ;; esac; done; }
   fresh() {  # the work account, and sessions that have (or, ldrop, lost) Remote Control
     # A sign-in from the last test may still be about to drop links: let it finish first.
     while kill -0 "$(cat "$R/drop.pid" 2>/dev/null)" 2>/dev/null; do sleep 0.2; done
@@ -504,10 +516,24 @@ if command -v python3 >/dev/null; then
                           check "--login says which account it starts from" has "signed in as me@work.example (Work Org, team plan)"
                           check "...notices when the browser signed in with that same account" has "Still signed in as me@work.example"
                           check "...exits 1" code 1
-                          check "...and types into no session" test -z "$(keys llive)$(keys lsticky)$(keys ldrop)"
+                          check "...turns Remote Control off before the sign-in" has "Turning off Remote Control in the 5 session(s)"
+                          check "...and back on after it, since the account is the same" has "Reconnected 'llive' on box as 'llive'"
+                          check "...with a new page" test "$(link_of llive)" = session_TEST_RC_llive
+                          check "...says which ones it couldn't turn off" has "until you archive them: loddheld, loddsticky, lsticky, lweirdsticky"
+                          check "...sends no message" test ! -e "$R/msgs-llive"
+                          check "...and types nothing into one that was off" test -z "$(keys ldrop)"
+  pty "Paste code" $'nope\r' -- box --login
+                          check "a sign-in that fails turns Remote Control back on" test "$(link_of llive)" = session_TEST_RC_llive
+                          check "...says so" has "Turning Remote Control back on"
+                          check "...and that the account didn't change" has "didn't finish, so the account there didn't change"
+                          check "...and exits 1" code 1
+  fresh; run box -d llivedraft
   pty "Paste code" $'personal\r\r' "enter: go" "q" -- box --login
                           check "a key typed before the list shows doesn't answer it" has "Nothing reconnected. Later: rc box -r"
-                          check "...so nothing was typed into the sessions" test -z "$(keys llive)$(keys loddheld)"
+                          check "...so no session was reconnected" lacks_keys "/remote-control l" llive loddheld
+                          check "...but each page rc could archive was archived first" test -z "$(link_of llive)"
+                          check "a session with unsent text keeps it" test "$(cat "$R/buf-llivedraft")" = "my unsent words"
+                          check "...and rc says its page stays" has "until you archive them: llivedraft, loddheld"
   fresh
   # shellcheck disable=SC2016  # the quote and $(...) are the point: they must reach claude intact
   EM='o'"'"'k$(id)@home.example'
@@ -520,9 +546,9 @@ if command -v python3 >/dev/null; then
                           check "...with its new link" has "session_TEST_RC_llive"
                           check "...and tells it what changed" grep -q "now uses me@home.example (Home Org, max plan)" "$R/msgs-llive"
                           check "...leaves alone a session that still has its old link" has "still has the Remote Control link it had before the sign-in"
-                          check "...typing nothing into it" test -z "$(keys lsticky)"
-                          check "...even when that link's id is in a format rc doesn't know" test -z "$(keys loddsticky)"
-                          check "...or isn't plain letters and digits" test -z "$(keys lweirdsticky)"
+                          check "...typing only the menu command into it" test "$(keys lsticky)" = "/remote-control<Enter>"
+                          check "...even when that link's id is in a format rc doesn't know" test "$(keys loddsticky)" = "/remote-control<Enter>"
+                          check "...or isn't plain letters and digits" test "$(keys lweirdsticky)" = "/remote-control<Enter>"
                           check "...while one in such a format that did drop is reconnected" has "Reconnected 'loddheld' on box as 'loddheld'"
                           check "...or into the unticked one" test -z "$(keys ldrop)"
                           check "...sums up" has "Reconnected 2 of 5. Not reconnected (see above): loddsticky, lsticky, lweirdsticky"

@@ -117,11 +117,19 @@ account, so untick the ones that should stay with the old one. It says which cla
 uses and runs Claude Code's sign-in there: open the link it prints, sign in, and paste the code
 back. Your browser signs in with the claude.ai account it is already using, so switch accounts
 there first or open the link in a private window; `--email <address>` fills in the sign-in page.
-If the account didn't change, rc says so and stops, and nothing drops. Otherwise it lists the
+If the account didn't change, rc says so and stops. Otherwise it lists the
 Claude Code sessions running there with checkboxes, the ones that had Remote Control ticked.
 Enter waits for Claude Code to drop their old links, reconnects each, and sends it a one-line
 note naming the new account, since what belongs to the old one (Claude Docs, artifacts, claude.ai
 connectors) may need sharing or signing in again; `-p "<message>"` sends yours instead.
+
+Each account has its own page for a session, and a session that comes back to an account gets a
+new one. So before the sign-in, rc turns Remote Control off in the sessions that have it, which
+archives their pages; otherwise every switch would leave an offline page with the same name. If the
+sign-in fails or the account is the same, rc turns Remote Control back on, with new links. It skips
+a session with text in its input box or an open menu and says so: archive that page in the Claude
+app while you're signed in to its account. You can find archived pages, and unarchive them, in the
+[archived list](https://claude.ai/code/sessions?surface=archived).
 
 On its first message after a login change, Claude Code 2.1.339 or later can ask which account to
 continue the conversation with ("This session belongs to another account"), and Remote Control

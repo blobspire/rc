@@ -55,8 +55,9 @@ them that both Enter (Exit is highlighted) and Esc exit Claude Code there, which
 and its background jobs. A plain `-r` with no `-p` can't see the question coming, so prefer `-p`.
 
 To switch a computer's Claude login, give the user `rc <computer> --login` to run in their own
-terminal (never sign in for them; `--email <address>` fills in the sign-in page). It shows the
-account before and after, stops when the browser signed in with the same account (switch accounts
+terminal (never sign in for them; `--email <address>` fills in the sign-in page). It first turns
+Remote Control off in every session that has it, so the old account archives their pages instead of
+keeping offline duplicates. It shows the account before and after, stops when the browser signed in with the same account (switch accounts
 in the browser or use a private window, then run it again), and lets them tick the sessions to
 reconnect. `rc <computer> -r` with no name shows the same checkboxes for sessions already off;
 both need a terminal, so off one, list the sessions and ask which to reconnect.
