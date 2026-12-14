@@ -506,6 +506,46 @@ cc_type() {
   return 1
 }
 
+# The menu /remote-control opens in a connected session: "disconnect" when that choice is
+# highlighted, "open" when another one is, nothing when the menu isn't on screen.
+rc_menu() {
+  tmux capture-pane -p -t "$1" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 12 | awk '
+    /^[[:space:]]*(❯[[:space:]]*)?Disconnect this session[[:space:]]*$/ { m = /❯/ ? "disconnect" : "open"; hint = 0 }
+    /[Ee]sc to (close|cancel)/ { hint = 1 }
+    END { if (m != "" && hint) print m }'
+}
+
+# Turn Remote Control off in a session, from its own /remote-control menu: Claude Code then archives
+# the session's page, which it can't do any more after a sign-in to another account. This works
+# while Claude is busy, without interrupting it. Prints "off <name>", or "left <name>" if it's on still.
+cc_rcoff() {
+  local name=$1 p i=0 ups=0 m="" b=""
+  p=$(cc_sessions | awk -F'\t' -v n="$name" '$1 == n { print $2; exit }')
+  if [ -z "$p" ] || [ "$(cc_input "$p")" != ready ] || ! cc_type "$p" "/remote-control" >/dev/null; then
+    echo "left $name"; return
+  fi
+  while [ $i -lt 20 ]; do
+    sleep 0.3; i=$((i + 1)); m=$(rc_menu "$p")
+    case $m in
+      # Look twice: a key still on its way could move the highlight off it again.
+      disconnect) sleep 0.4; m=$(rc_menu "$p"); [ "$m" != disconnect ] || break ;;
+      open) [ $ups -ge 8 ] || { tmux send-keys -t "$p" Up; ups=$((ups + 1)); sleep 0.3; } ;;
+    esac
+  done
+  if [ "$m" = disconnect ]; then
+    tmux send-keys -t "$p" Enter; i=0
+    while [ $i -lt 20 ]; do
+      sleep 0.5; i=$((i + 1))
+      b=$(cc_sessions | awk -F'\t' -v n="$name" '$1 == n { print $3; exit }')
+      [ "$b" != - ] || break
+    done
+  fi
+  if [ "$b" = - ]; then echo "off $name"; return; fi
+  # Close the menu if it's still there. With no menu open, Escape would interrupt Claude.
+  [ -z "$(rc_menu "$p")" ] || tmux send-keys -t "$p" Escape
+  echo "left $name"
+}
+
 case $op in
 ls)
   has_tmux || { echo "(tmux isn't installed)"; return 0; }
@@ -632,6 +672,12 @@ reconnect)
     *) echo "msgwarn $st" ;;
   esac
   ;;
+rcoff)
+  # Turn Remote Control off in each named session, all at once. One line each: off|left <name>.
+  has_tmux || return 0
+  { for name in "$@"; do cc_rcoff "$name" & done; wait; } | sort
+  return 0
+  ;;
 show)
   has_tmux && alive "$1" || return 3
   tmux capture-pane -p -J -S -300 -t "=$1:" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n "$2"
@@ -698,6 +744,15 @@ start)
         { args=$(printf '%s' "$args" | sed 's/--approve-for-me//'); echo "note noauto"; } ;;
     esac
   fi
+  named=""
+  if [ "$agent" = claude ]; then
+    # --remote-control names only the session's page. Without --name, other agents on this computer
+    # see the session under a name Claude Code makes up, which two sessions can share.
+    case " $args " in
+      *" --name "*|*" --name="*|*" -n "*) ;;
+      *) ! "$bin" --help </dev/null 2>/dev/null | grep -q -- '--name <' || named="--name $(printf '%q' "$name") " ;;
+    esac
+  fi
   p="$S/$name.prompt"; rm -f "$p"
   if [ -n "$pb64" ]; then
     { printf '%s' "$pb64" | base64 -d > "$p" 2>/dev/null; } ||
@@ -708,7 +763,7 @@ start)
     echo "# Started by rc on $(date). Running this file again starts the same session."
     printf 'cd %q || exit 1\n' "$d"
     if [ "$agent" = codex ]; then printf '%q %s' "$bin" "$args"
-    else printf '%q --remote-control %q %s' "$bin" "$name" "$args"; fi
+    else printf '%q --remote-control %q %s%s' "$bin" "$name" "$named" "$args"; fi
     if [ -n "$pb64" ]; then printf ' -- "$(cat %q)"\n' "$p"; else echo; fi
     echo 'code=$?'
     printf 'echo "$code" > %q\n' "$S/$name.exited"
@@ -1144,8 +1199,8 @@ EOF
 # Remote Control when the login changes. Sessions that had a link are ticked at the start.
 login_flow() {
   local email=$1 have_prompt=$2 prompt=$3 out a0 a1 before list line n off wid=0 i chosen nsel=0 nl=0
-  local marks="" waited=0 kept now tab id0 id1
-  local -a names labels sel
+  local marks="" waited=0 kept now tab id0 id1 noff=0 left=""
+  local -a names labels sel had turned
   tab=$(printf '\t')
   [ -t 0 ] && [ -t 1 ] || die "--login needs a terminal: the sign-in asks you to paste a code from your browser"
   net_up
@@ -1157,17 +1212,45 @@ login_flow() {
     out) echo "Claude Code on $C isn't signed in." ;;
     *) echo "rc couldn't read which account Claude Code on $C is signed in to." ;;
   esac
+  # A page belongs to the account it was made under, and only that account can archive it. So turn
+  # Remote Control off while still signed in there, or each switch leaves an offline page behind
+  # with the same name as the next one.
+  i=0
+  while IFS= read -r n; do [ -z "$n" ] || { had[i]=$n; i=$((i + 1)); }; done <<EOF
+$(printf '%s\n' "$before" | awk -F'\t' '$1 != "" && $3 != "-" { print $1 }' | sort)
+EOF
+  if [ $i -gt 0 ] && [ "$(acct_field "$a0" 1)" = in ]; then
+    echo "Turning off Remote Control in the $i session(s) that have it, so this account archives their pages. They keep running."
+    out=$(remote rcoff "${had[@]}") || die "lost the SSH connection to $C. To turn Remote Control back on: rc $C -r"
+    while IFS= read -r line; do
+      case $line in
+        "off "*) turned[noff]=${line#off }; noff=$((noff + 1)) ;;
+        "left "*) left="$left, ${line#left }" ;;
+      esac
+    done <<EOF
+$out
+EOF
+    [ -z "$left" ] || echo "Left as they were (text in the input box, an open menu, or an older Claude Code), so their old pages stay in this account's list until you archive them: ${left#, }"
+  fi
+  # Turn it back on when the sign-in didn't change the account.
+  turn_back_on() {
+    [ $noff -gt 0 ] || return 0
+    echo "Turning Remote Control back on in the sessions rc turned it off in:"
+    reconnect_many 0 "" "" "${turned[@]}"
+  }
   echo "Signing in. Your browser signs in with the claude.ai account it is using: switch to the one you want there first, or open the link in a private window."
   echo
   ssh -t -o ConnectTimeout=10 "$SSH_HOST" "$(sq "$ACCT_BIN") auth login${email:+ --email $(sq "$email")}" ||
-    die "the sign-in on $C didn't finish, so nothing changed there"
+    { echo; turn_back_on; die "the sign-in on $C didn't finish, so the account there didn't change"; }
   echo
   out=$(remote account) || die "lost the SSH connection to $C"
   account_read "$out"; a1=$ACCT
-  [ "$(acct_field "$a1" 1)" = in ] || die "Claude Code on $C still isn't signed in."
+  [ "$(acct_field "$a1" 1)" = in ] ||
+    die "Claude Code on $C still isn't signed in.$([ $noff = 0 ] || printf ' Once it is, turn Remote Control back on with: rc %s -r' "$C")"
   id0="$(acct_field "$a0" 2)|$(acct_field "$a0" 3)" id1="$(acct_field "$a1" 2)|$(acct_field "$a1" 3)"
   if [ "$(acct_field "$a0" 1)" = in ] && [ "$id1" != "|" ] && [ "$id1" = "$id0" ]; then
-    say "Still signed in as $(acct_desc "$a1"): the browser signed in with the account Claude Code already had. Nothing changed, and every session keeps its Remote Control. To switch, sign the browser in to the other account (or use a private window), then run this again."
+    say "Still signed in as $(acct_desc "$a1"): the browser signed in with the account Claude Code already had. To switch, sign the browser in to the other account (or use a private window), then run this again."
+    turn_back_on
     return 1
   fi
   echo "Now signed in as $(acct_desc "$a1")."
