@@ -291,7 +291,8 @@ if command -v python3 >/dev/null; then
   keys() { cat "$R/keys-$1" 2>/dev/null; }
   box_of() { cat "$R/buf-$1" 2>/dev/null; }
   tm="env TMUX_TMPDIR=$RC_TEST_TMUX tmux"
-  for s in rlive rdrop rdraft rmenu rrenamed rstuck rchatty rtrunc rgarble rtwin roddid rslowrec rsemi rcopy-drop rvictim-drop rforged rpaste rlongghost rpause rlazy rsync-drop
+  for s in rlive rdrop rdraft rmenu rrenamed rstuck rchatty rtrunc rgarble rtwin roddid rslowrec rsemi rcopy-drop rvictim-drop rforged rpaste rlongghost rpause rlazy rsync-drop \
+    racct raskopen rasktalk roffagain
   do run box -d $s; done
   run box;                check "the list shows a dropped session as off, not its old link" has "rdrop                        (Remote Control off)"
                           check "...and says how to reconnect it" has "Reconnect one with: rc box -r <name>"
@@ -331,6 +332,25 @@ if command -v python3 >/dev/null; then
   run box -r rmenu;       check "-r won't type while a menu is open" has "showing a menu or question"
                           check "...exits 2" code 2
                           check "...and typed nothing" test -z "$(keys rmenu)"
+  # Claude Code asks which account to continue a conversation with on its first message after a login change.
+  run box -r racct -p "test"
+                          check "a message that opens the account question isn't a reconnect" has "'racct' on box is NOT reconnected"
+                          check "...nor reported as one, or as sent" eval 'lacks "Reconnected" && lacks "Sent it" && lacks "Control URL"'
+                          check "...with what Enter and Esc would do" has "Don't press Enter (Exit is the highlighted choice) or Esc there: both exit Claude Code"
+                          check "...how to answer it, and what to run then" has "(rc box racct), then run this again: rc box -r racct"
+                          check "...and exits 2" code 2
+                          check "...without answering it" test "$(keys racct)" = "/remote-control racct<Enter>test<Enter>"
+                          check "...so the session still runs" alive racct
+  run box -r racct -p "test"; check "-r says when that question is already open" has "belongs to another account\"), so rc typed nothing"
+                          check "...exits 2" code 2
+                          check "...and typed nothing more" test "$(keys racct)" = "/remote-control racct<Enter>test<Enter>"
+  run box -r raskopen;    check "...without a message too" has "Exit is the highlighted choice"
+                          check "...exits 2" code 2
+                          check "...and typed nothing" test -z "$(keys raskopen)"
+  run box -r rasktalk;    check "a conversation that quotes the question isn't taken for it" has "showing a menu or question"
+  run box -r roffagain -p "test"; check "a link that goes off again after the message isn't a reconnect" has "'roffagain' on box is NOT reconnected"
+                          check "...with the screen" has "Got it."
+                          check "...and exits 2" code 2
   $tm copy-mode -t =rcopy-drop:
   run box -r rcopy-drop;  check "-r won't type into a pane in copy mode" has "copy mode"
                           check "...exits 2" code 2
@@ -401,6 +421,9 @@ if command -v python3 >/dev/null; then
                           check "...and exits 0" code 0
   run box -r adrop3 rdraft;  check "-r with several names says which it left alone" has "Reconnected 1 of 2. Not reconnected (see above): rdraft"
                           check "...and why" has "has text in its input box"
+                          check "...and exits 2" code 2
+  for s in adrop4 zacct; do run box -d $s; done
+  run box -r zacct adrop4 -p "test"; check "...one whose message opened the account question too" has "Reconnected 1 of 2. Not reconnected (see above): zacct"
                           check "...and exits 2" code 2
   # On a terminal, -r with no name ticks sessions in a list: the dropped ones, sorted, cursor on the first.
   pty() { # pty <wait for> <keys> ... -- <rc arguments>: rc on a terminal of its own, typing the keys
