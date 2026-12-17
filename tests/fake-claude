@@ -83,6 +83,7 @@ fi
 #   *label*    (with acct) a rule with the session's name in it follows the question
 #   *fixed*    (with acct) the question doesn't offer to continue
 #   *dead*     (with acct) arrow keys do nothing
+#   *gone*     (with acct) it exits once the question is answered
 #   *new*      dropped; Claude Code 2.1.347, where /remote-control <text> sends the text as a message
 #              and the page is named after the session: by /rename, else a made-up name
 #   *norename* (with new) /rename does nothing
@@ -208,7 +209,8 @@ CHOICES
             Exit*) exit 0 ;;
             "Go Back") ask=which at=3 ;;
             "Continue, and"*) ask=confirm at=1 ;;
-            Continue) ask="" answered=1; [ -z "$held" ] || say_it "$held" ;;
+            Continue) case $name in *gone*) exit 0 ;; esac
+              ask="" answered=1; [ -z "$held" ] || say_it "$held" ;;
           esac ;;
       esac
       draw; continue

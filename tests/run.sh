@@ -296,7 +296,7 @@ if command -v python3 >/dev/null; then
   box_of() { cat "$R/buf-$1" 2>/dev/null; }
   tm="env TMUX_TMPDIR=$RC_TEST_TMUX tmux"
   for s in rlive rdrop rdraft rmenu rrenamed rstuck rchatty rtrunc rgarble rtwin roddid rslowrec rsemi rcopy-drop rvictim-drop rforged rpaste rlongghost rpause rlazy rsync-drop \
-    racct raskopen rasktalk roffagain rlabelacct rlagacct rfixedacct rdeadacct rnewacct rnewdrop rnewrenamed rnorenamenew
+    racct raskopen rasktalk roffagain rlabelacct rlagacct rfixedacct rdeadacct rgoneacct rnewacct rnewdrop rnewrenamed rnorenamenew
   do run box -d $s; done
   run box;                check "the list shows a dropped session as off, not its old link" has "rdrop                        (Remote Control off)"
                           check "...and says how to reconnect it" has "Reconnect one with: rc box -r <name>"
@@ -370,6 +370,9 @@ if command -v python3 >/dev/null; then
   run box -r rdeadacct -p "test"; check "when the highlight doesn't move, rc doesn't press Enter" test -z "$(chose rdeadacct)"
                           check "...exits 2" code 2
                           check "...and presses one arrow key only" test "$(keys rdeadacct)" = "/remote-control rdeadacct<Enter>test<Enter>"$'\033'
+  run box -r rgoneacct -p "test"; check "a session that exits after the answer isn't a reconnect" has "can't find Claude Code running in 'rgoneacct'"
+                          check "...nor reported as one, or as sent" eval 'lacks "Reconnected" && lacks "Sent it"'
+                          check "...and exits 1" code 1
   # Claude Code 2.1.347 sends what follows /remote-control to Claude as a message.
   run box -r rnewdrop;    check "newer Claude Code: the name isn't sent as a message" test ! -e "$R/msgs-rnewdrop"
                           check "...and the page still gets the session's name" test "$(cat "$R/rcname-rnewdrop")" = rnewdrop

@@ -618,14 +618,21 @@ cc_rcoff() {
 # One field of a session's line from cc_sessions.
 cc_field() { cc_sessions | awk -F'\t' -v n="$1" -v k="$2" '$1 == n { print $k; exit }'; }
 
-# cc_continue, then wait for the input box to come back. Prints "continued" if it answered.
+# cc_continue, then wait for the input box to come back: cc_answer <session> <pane> [sent]. Prints
+# "continued" if it answered, else why not (and returns 1).
 cc_answer() {
   local i=0
-  [ "$(cc_continue "$1")" = done ] || return 1
-  echo "continued"
+  [ "$(cc_continue "$2")" = done ] || { echo "warn account${3:+ $3}"; return 1; }
   while [ $i -lt 20 ]; do
-    case $(cc_input "$1") in nobox|dialog) sleep 0.3; i=$((i + 1)) ;; *) break ;; esac
+    case $(cc_input "$2") in nobox|dialog) sleep 0.3; i=$((i + 1)) ;; *) break ;; esac
   done
+  # The question is gone too when Claude Code has exited.
+  i=0
+  while [ -z "$(cc_field "$1" 3)" ]; do
+    [ $i -lt 10 ] || { echo "error noclaude"; return 1; }
+    sleep 0.3; i=$((i + 1))
+  done
+  echo "continued"
 }
 
 # Turn Remote Control on in a session that has it off, under its own name:
@@ -741,7 +748,7 @@ reconnect)
   fi
   st=$(cc_input "$p")
   if [ "$st" = account ]; then
-    cc_answer "$p" || { echo "warn account"; return 0; }
+    cc_answer "$name" "$p" || return 0
     b=$(cc_field "$name" 3); st=$(cc_input "$p")
   fi
   if [ "$b" = - ]; then
@@ -763,7 +770,7 @@ reconnect)
         sleep 0.5; i=$((i + 1))
         [ "$(cc_input "$p")" != account ] || asked=1
       done
-      [ -z "$asked" ] || cc_answer "$p" || { echo "warn account sent"; return 0; }
+      [ -z "$asked" ] || cc_answer "$name" "$p" sent || return 0
       b=$(cc_field "$name" 3)
       if [ "$b" = - ] && [ -n "$asked" ]; then
         cc_connect "$name" "$p" "$rcname" "$wait" "$(cc_input "$p")" || return 0
