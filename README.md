@@ -133,13 +133,20 @@ app while you're signed in to its account. You can find archived pages, and unar
 
 On its first message after a login change, Claude Code 2.1.339 or later can ask which account to
 continue the conversation with ("This session belongs to another account"), and Remote Control
-goes off again until you answer. rc watches for that question for about 5 seconds after sending a
-message. If it opens, or was already open, rc doesn't answer it: it says the session is not
-reconnected and exits 2. **Enter and Esc both exit Claude Code there**, which stops the session
-and its background jobs, so attach (`rc devbox work`), move to another choice, then run
-`rc devbox -r work` again. A plain `-r` sends no message, so it can't see the question coming: the
-session shows as reconnected, and the question opens on your first message. A session that is busy
-when rc sends the message may also ask only later.
+goes off again until it's answered. Picking a session to reconnect already says which, so rc
+answers for you: it chooses "Continue, and don't ask again", confirms, and turns Remote Control on
+again. That shares the conversation's history, including files Claude read in it, with the new
+account, and Claude Code stops asking for that pair of accounts. rc watches for the question for
+about 5 seconds after sending a message. If it can't answer (say, the choice isn't offered), it
+leaves the question open, says the session is not reconnected, and exits 2. **Enter and Esc both
+exit Claude Code there**, which stops the session and its background jobs, so attach
+(`rc devbox work`), move to another choice, then run `rc devbox -r work` again. A plain `-r` sends
+no message, so it can't see the question coming: the session shows as reconnected, and the question
+opens on your first message. A session that is busy when rc sends the message may also ask only
+later. If the question is already open, any `-r` answers it.
+
+From Claude Code 2.1.347 on, a session's page is named after the session, so if you never named it
+with `/rename`, rc does that first, with the name it started with.
 
 rc types into the session for you, so it checks the input box first and presses Enter only once
 the box shows exactly what it typed. It won't type over text you left there (Claude Code's dimmed

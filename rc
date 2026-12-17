@@ -290,7 +290,11 @@ PY
 # its pane exists here and that claude process runs under the pane. One line per tmux session:
 #   <tmux session> TAB <pane id> TAB <remote control id, - when off, ? when unknown> TAB <its name>
 #   TAB <the link id as Claude Code wrote it, in any format; empty when off or not plain>
+#   TAB <how to turn Remote Control on under its name: arg, rename or plain>
 # The name is the one set with /rename, else the --remote-control argument, else empty.
+# Until Claude Code 2.1.346 "/remote-control <name>" names the page (arg). From 2.1.347 on, what
+# follows /remote-control is sent to Claude as a message, and the page takes the session's name if
+# it was set with /rename (plain), else a made-up one (rename: set it first).
 cc_sessions() {
   command -v python3 >/dev/null 2>&1 || return 0
   python3 - "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/sessions" <<'PY' 2>/dev/null
@@ -363,7 +367,10 @@ for f in glob.glob(os.path.join(sys.argv[1], "*.json")):
         ok = isinstance(b, str) and re.fullmatch(r"session_[A-Za-z0-9_]+", b)
         bridge = "-" if b is None else (b if ok else "?")
         raw = b if isinstance(b, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,200}", b) else ""
-        best[sess] = (started, "\t".join([clean(sess), pane, bridge, clean(name), raw]))
+        v = re.match(r"(\d+)\.(\d+)\.(\d+)", str(d.get("version")))
+        new = bool(v) and tuple(map(int, v.groups())) >= (2, 1, 347)
+        how = "arg" if not new else "plain" if d.get("nameSource") == "user" and d.get("name") else "rename"
+        best[sess] = (started, "\t".join([clean(sess), pane, bridge, clean(name), raw, how]))
     except Exception:
         continue
 for _, line in best.values():
@@ -435,10 +442,14 @@ else:
     menu = has_hint(plain[-25:])
 if menu:
     # After a login change, Claude Code 2.1.339 and later asks which account to go on with, below
-    # the last rule and in place of the box. The same words further up are the conversation.
+    # the last rule and in place of the box. (In a session named with /rename, one more rule, with
+    # the name in it, can follow.) The same words further up are the conversation.
+    while plain and (rule(plain[-1]) or not plain[-1].strip()):
+        plain.pop()
     last = max((k for k, s in enumerate(plain) if rule(s)), default=-1)
     asks = " ".join(" ".join(plain[last + 1:]).split())
-    sys.exit(print("account" if asks.startswith("This session belongs to another account") else "dialog"))
+    ours = asks.startswith(("This session belongs to another account", "Continue this session as "))
+    sys.exit(print("account" if ours else "dialog"))
 if not box:
     sys.exit(print("nobox"))
 i, j = box
@@ -455,6 +466,64 @@ mixed = bool(seen) and any(d and not c.isspace() for c, d in cells[:seen[-1]])
 whole = re.sub(r"\s+", " ", "".join(c for c, _ in cells).replace("\u00a0", " ")).strip()
 # "mixed <typed>\t<all it shows>" when dimmed text sits before or among the typed characters
 print(("mixed %s\t%s" % (typed, whole) if mixed else "text " + typed) if typed else "ready")
+PY
+}
+
+# Answer the question of which account to continue a session with: "Continue, and don't ask again",
+# then "Continue" where Claude Code asks to confirm. That goes on with the account now signed in,
+# and Claude Code sends the message that opened the question. Prints "done" once the question is
+# gone, else "left". Enter on the choice highlighted at first exits Claude Code, so this presses one
+# arrow key at a time, waits to see it land, and presses Enter only on the choice it wants.
+cc_continue() {
+  python3 - "$1" <<'PY' 2>/dev/null || echo left
+import re, subprocess, sys, time
+pane = sys.argv[1]
+WANT = {"ask": r"Continue, and don.t ask again\b", "confirm": r"Continue$"}
+def press(key):
+    subprocess.run(("tmux", "send-keys", "-t", pane, key), check=True)
+def view():  # which step shows ("" for neither), the highlighted choice, whether the wanted one is there
+    out = subprocess.run(("tmux", "capture-pane", "-p", "-t", pane), capture_output=True, text=True,
+                         errors="replace", check=True).stdout.split("\n")
+    while out and (out[-1].startswith("\u2500") or not out[-1].strip()):
+        out.pop()
+    last = max((k for k, s in enumerate(out) if s.startswith("\u2500")), default=-1)
+    rows = [s.strip() for s in out[last + 1:] if s.strip()]
+    text = " ".join(rows)
+    step = ("ask" if text.startswith("This session belongs to another account") else
+            "confirm" if text.startswith("Continue this session as ") else "")
+    at = next((s[1:].strip() for s in rows if s.startswith("\u276f")), "")
+    return step, at, bool(step) and any(re.match(WANT[step], s.lstrip("\u276f").strip()) for s in rows)
+def until(test, secs):
+    end = time.time() + secs
+    while time.time() < end:
+        time.sleep(0.2)
+        if test(view()):
+            return True
+    return False
+for _ in range(20):
+    step, at, offered = view()
+    if not step:
+        # Gone, unless the next step is still on its way.
+        if until(lambda v: v[0], 1.5):
+            continue
+        sys.exit(print("done"))
+    if not offered or not at:
+        # Maybe half drawn: look again before giving up.
+        if until(lambda v: v[0] != step or (v[1] and v[2]), 2):
+            continue
+        break
+    if re.match(WANT[step], at):
+        time.sleep(0.4)
+        if view()[:2] != (step, at):
+            continue
+        press("Enter")
+        if not until(lambda v: v[0] != step, 6):
+            break
+    else:
+        press("Down" if step == "ask" else "Up")
+        if not until(lambda v: v[0] != step or v[1] not in ("", at), 4):
+            break  # it may still land, so press nothing more
+print("left")
 PY
 }
 
@@ -546,6 +615,68 @@ cc_rcoff() {
   echo "left $name"
 }
 
+# One field of a session's line from cc_sessions.
+cc_field() { cc_sessions | awk -F'\t' -v n="$1" -v k="$2" '$1 == n { print $k; exit }'; }
+
+# cc_continue, then wait for the input box to come back: cc_answer <session> <pane> [sent]. Prints
+# "continued" if it answered, else why not (and returns 1).
+cc_answer() {
+  local i=0 r
+  r=$(cc_continue "$2")
+  # If Claude Code exited, its last screen may still show the question, or not.
+  while [ -z "$(cc_field "$1" 3)" ]; do
+    [ $i -lt 10 ] || { echo "error noclaude"; return 1; }
+    sleep 0.3; i=$((i + 1))
+  done
+  [ "$r" = done ] || { echo "warn account${3:+ $3}"; return 1; }
+  i=0
+  while [ $i -lt 20 ]; do
+    case $(cc_input "$2") in nobox|dialog) sleep 0.3; i=$((i + 1)) ;; *) break ;; esac
+  done
+  echo "continued"
+}
+
+# Turn Remote Control on in a session that has it off, under its own name:
+# cc_connect <session> <pane> <its name> <seconds to wait> <its cc_input state>. Prints "url <link>",
+# or why not (and returns 1).
+cc_connect() {
+  local name=$1 p=$2 rcname=$3 wait=$4 st=$5 how i=0 b="" u
+  case $st in
+    ready) ;;
+    text\ *|mixed\ *) echo "warn draft $(box_shows "$st")"; return 1 ;;
+    *) echo "warn $st"; return 1 ;;
+  esac
+  how=$(cc_field "$name" 6)
+  if [ "$how" = rename ]; then
+    cc_type "$p" "/rename $rcname" || return 1
+    while [ $i -lt 20 ]; do
+      sleep 0.3; i=$((i + 1))
+      [ "$(cc_field "$name" 6)" = rename ] || [ "$(cc_input "$p")" != ready ] || break
+    done
+    [ $i -lt 20 ] || echo "noname"
+  fi
+  if [ "$how" = arg ]; then cc_type "$p" "/remote-control $rcname" || return 1
+  else cc_type "$p" "/remote-control" || return 1; fi
+  i=0
+  while [ "$i" -lt "$wait" ]; do
+    sleep 1; i=$((i + 1))
+    b=$(cc_field "$name" 3)
+    case $b in ""|-) ;; *) break ;; esac  # no record for a moment: Claude Code is rewriting it
+    case $(tmux capture-pane -p -J -S -20 -t "$p" 2>/dev/null) in
+      *"Remote Control requires"*|*"Remote Control is disabled"*|*"Remote Control isn't enabled"*|\
+      *"Remote Control was turned off"*|*"Remote Control is only available"*) b=rc; break ;;
+    esac
+  done
+  case $b in
+    session_*) echo "url https://claude.ai/code/$b"; return 0 ;;
+    "?") u=$(new_url "$p"); echo "url${u:+ $u}"; return 0 ;;  # an id rc doesn't know: the link on screen
+    rc) echo "warn rc" ;;
+    *) echo "warn nourl $i" ;;
+  esac
+  tmux capture-pane -p -J -S -40 -t "$p" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 12 | sed 's/^/pane /'
+  return 1
+}
+
 case $op in
 ls)
   has_tmux || { echo "(tmux isn't installed)"; return 0; }
@@ -617,34 +748,12 @@ reconnect)
     elif [ "$raw" = "$old" ]; then echo "warn nodrop"; return 0; fi
   fi
   st=$(cc_input "$p")
-  [ "$st" != account ] || { echo "warn account"; return 0; }
+  if [ "$st" = account ]; then
+    cc_answer "$name" "$p" || return 0
+    b=$(cc_field "$name" 3); st=$(cc_input "$p")
+  fi
   if [ "$b" = - ]; then
-    case $st in
-      ready) ;;
-      text\ *|mixed\ *) echo "warn draft $(box_shows "$st")"; return 0 ;;
-      *) echo "warn $st"; return 0 ;;
-    esac
-    cc_type "$p" "/remote-control $rcname" || return 0
-    i=0
-    while [ "$i" -lt "$wait" ]; do
-      sleep 1; i=$((i + 1))
-      b=$(cc_sessions | awk -F'\t' -v n="$name" '$1 == n { print $3; exit }')
-      case $b in ""|-) ;; *) break ;; esac  # no record for a moment: Claude Code is rewriting it
-      case $(tmux capture-pane -p -J -S -20 -t "$p" 2>/dev/null) in
-        *"Remote Control requires"*|*"Remote Control is disabled"*|*"Remote Control isn't enabled"*|\
-        *"Remote Control was turned off"*|*"Remote Control is only available"*) b=rc; break ;;
-      esac
-    done
-    case $b in
-      session_*) echo "url https://claude.ai/code/$b" ;;
-      "?") u=$(new_url "$p"); echo "url${u:+ $u}" ;;  # an id rc doesn't know: the link on screen
-      rc) echo "warn rc" ;;
-      *) echo "warn nourl $i" ;;
-    esac
-    case $b in session_*|"?") ;; *)
-      tmux capture-pane -p -J -S -40 -t "$p" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 12 | sed 's/^/pane /'
-      return 0 ;;
-    esac
+    cc_connect "$name" "$p" "$rcname" "$wait" "$st" || return 0
   else
     case $b in session_*) u=https://claude.ai/code/$b ;; *) u=$(new_url "$p") ;; esac
     echo "connected${u:+ $u}"
@@ -656,13 +765,17 @@ reconnect)
       r=$(cc_type "$p" "$msg") || { echo "msgwarn ${r#error }"; return 0; }
       # The first message after a login change can make Claude Code ask which account to go on
       # with, which turns Remote Control off again. It asks at once, so a few seconds show it.
-      i=0
-      while [ $i -lt 10 ]; do
+      # Answering sends the message; then Remote Control needs turning on once more.
+      i=0 asked=""
+      while [ $i -lt 10 ] && [ -z "$asked" ]; do
         sleep 0.5; i=$((i + 1))
-        [ "$(cc_input "$p")" != account ] || { echo "warn account sent"; return 0; }
+        [ "$(cc_input "$p")" != account ] || asked=1
       done
-      b=$(cc_sessions | awk -F'\t' -v n="$name" '$1 == n { print $3; exit }')
-      if [ "$b" = - ]; then
+      [ -z "$asked" ] || cc_answer "$name" "$p" sent || return 0
+      b=$(cc_field "$name" 3)
+      if [ "$b" = - ] && [ -n "$asked" ]; then
+        cc_connect "$name" "$p" "$rcname" "$wait" "$(cc_input "$p")" || return 0
+      elif [ "$b" = - ]; then
         echo "warn offagain"
         tmux capture-pane -p -J -S -40 -t "$p" 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 12 | sed 's/^/pane /'
         return 0
@@ -925,7 +1038,7 @@ typo_msg() {
 # login changes), under the session's own name; optionally send it a message afterwards.
 reconnect_session() {
   local name=$1 have_prompt=$2 prompt=$3 old=${4:-} mb64="" out line kind rest
-  local as="" url="" connected=0 warning="" msgwarn="" sent=0 err="" screen=""
+  local as="" url="" connected=0 warning="" msgwarn="" sent=0 err="" screen="" continued=0 noname=0
   [ "$have_prompt" = 1 ] && mb64=$(printf '%s' "$prompt" | base64 | tr -d '\n')
   out=$(remote reconnect "$name" "$WAIT_SECS" "$mb64" "$old") || die "lost the SSH connection to $C"
   while IFS= read -r line; do
@@ -934,9 +1047,11 @@ reconnect_session() {
     case $kind in
       missing) die "no session named '$name' on $C (names must match exactly; list them with: rc $C)" ;;
       as) as=$rest ;;
-      url) url=$rest ;;
+      url) url=$rest connected=0 ;;
       connected) connected=1; url=$rest ;;
       sent) sent=1 ;;
+      continued) continued=1 ;;
+      noname) noname=1 ;;
       warn) warning=$rest ;;
       msgwarn) msgwarn=$rest ;;
       pane) screen="$screen    $rest
@@ -954,6 +1069,8 @@ EOF
     typo\ *) die "didn't reconnect '$name' on $C: $(typo_msg "${err#typo }") Attach to look: rc $C $name" ;;
     *) die "couldn't reconnect '$name' on $C: $err" ;;
   esac
+  [ $continued = 0 ] ||
+    echo "Claude Code asked which account to continue '$name' with. rc chose the one signed in now, and not to ask again."
   case $warning in
     "") ;;
     draft\ *)
@@ -965,9 +1082,9 @@ EOF
       return 2 ;;
     account*)
       if [ "$warning" = account ]; then
-        say "'$name' on $C is NOT reconnected: Claude Code is asking which account to continue it with (\"This session belongs to another account\"), so rc typed nothing."
+        say "'$name' on $C is NOT reconnected: Claude Code is asking which account to continue it with (\"This session belongs to another account\"), and rc couldn't answer it."
       else
-        say "'$name' on $C is NOT reconnected: rc's message made Claude Code ask which account to continue it with (\"This session belongs to another account\"), and Remote Control went off again."
+        say "'$name' on $C is NOT reconnected: rc's message made Claude Code ask which account to continue it with (\"This session belongs to another account\"), and rc couldn't answer it. Remote Control went off again."
       fi
       say "That question is still open. Don't press Enter (Exit is the highlighted choice) or Esc there: both exit Claude Code, which stops the session and its background jobs."
       say "Attach and pick another choice (rc $C $name), then run this again: rc $C -r $name"
@@ -998,6 +1115,7 @@ EOF
   else echo "Reconnected '$name' on $C as '$as'."; fi
   if [ -n "$url" ]; then echo "Control URL: $url"
   else say "rc couldn't read its link from its screen. Attach to see it: rc $C $name"; fi
+  [ $noname = 0 ] || say "rc couldn't set its name, so its page may have a made-up one. To set it: /rename $as (in the session)"
   if [ $sent = 1 ]; then echo "Sent it: $prompt"
   elif [ "$have_prompt" = 1 ]; then
     case $msgwarn in

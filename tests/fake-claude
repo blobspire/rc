@@ -75,15 +75,25 @@ fi
 #   *paste*    dropped; a dimmed paste placeholder stays in the box ahead of anything typed
 #   *longghost* dropped; its dimmed suggestion is long enough to wrap onto a second row
 #   *acct*     dropped; the first message makes it ask which account to continue with, which drops
-#              the new link too. Enter then takes the highlighted choice, and Esc does the same: it exits
+#              the new link too. Up, Down and Enter work as in Claude Code: Exit is highlighted, Esc
+#              exits too, and "Continue, and don't ask again" asks to confirm, with Go Back
+#              highlighted. Confirmed, it takes the message. (With *live*: connected until then.)
 #   *askopen*  dropped, with that question already open
+#   *lag*      (with acct) an arrow key takes a second to move the highlight
+#   *label*    (with acct) a rule with the session's name in it follows the question
+#   *fixed*    (with acct) the question doesn't offer to continue
+#   *dead*     (with acct) arrow keys do nothing
+#   *gone*     (with acct) it exits once the question is answered
+#   *new*      dropped; Claude Code 2.1.347, where /remote-control <text> sends the text as a message
+#              and the page is named after the session: by /rename, else a made-up name
+#   *norename* (with new) /rename does nothing
 #   *asktalk*  dropped; its conversation quotes that question, above a menu that is open
 # "/remote-control" alone opens a menu in a connected session, with Continue highlighted; its
 # Disconnect drops the link. Sticky and oddheld sessions are too old to have that menu.
 #   *offagain* dropped; a message drops the new link again, with no question
 interactive() {
   local rule="────────────────────────────────────────" buf="" ghost="yes go ahead" menu="" hist c arg
-  local ask="" rcm="" k jname=derived-name jsrc=derived bridge=null where js="$HOME/.claude/sessions/$$.json" kids="" paste=""
+  local answered="" ask="" at=0 held="" ver=2.1.346 o rcm="" k jname=derived-name jsrc=derived bridge=null where js="$HOME/.claude/sessions/$$.json" kids="" paste=""
   where=$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}:#{window_id}.#{pane_id}')
   mkdir -p "$HOME/.claude/sessions"
   hist="  /remote-control is active · Continue here, on your phone, or at
@@ -105,7 +115,8 @@ interactive() {
   case $name in *menu*) menu=1; hist="$hist  Settings  Status  Config
   ←/→ to switch · esc to close
 " ;; esac
-  case $name in *askopen*) ask=1 ;; *asktalk*) menu=1; hist="$hist$rule
+  case $name in *new*) ver=2.1.347 ;; esac
+  case $name in *askopen*) ask=which held="typed before" ;; *asktalk*) menu=1; hist="$hist$rule
   This session belongs to another account
 ● That is the question it showed.
 $rule
@@ -115,8 +126,8 @@ $rule
   case $name in *chatty*) hist="$hist● Which one? Use the arrow keys to navigate, then press Enter to confirm.
 " ;; esac
   record() {
-    printf '{"pid":%d,"kind":"interactive","tmux":"%s","name":"%s","nameSource":"%s","bridgeSessionId":%s,"startedAt":1}\n' \
-      "$$" "$where" "$jname" "$jsrc" "$bridge" > "$js"
+    printf '{"pid":%d,"kind":"interactive","tmux":"%s","name":"%s","nameSource":"%s","bridgeSessionId":%s,"startedAt":1,"version":"%s"}\n' \
+      "$$" "$where" "$jname" "$jsrc" "$bridge" "$ver" > "$js"
   }
   other() {  # other <pid> <kind> <startedAt> <link id>: another record for this same pane
     printf '{"pid":%d,"kind":"%s","tmux":"%s","name":"x","nameSource":"derived","bridgeSessionId":"%s","startedAt":%s}\n' \
@@ -130,13 +141,36 @@ $rule
     sleep 120 & kids="$kids $!"; other $! interactive 0 session_NOTCLAUDE
     (exit 0) & wait $!; other $! interactive 0 session_DEAD ;;
   esac
+  # The choices of the question of which account to continue with, and of its second step.
+  choices() {
+    if [ "$ask" = confirm ]; then printf '%s\n' "Continue" "Go Back"; return; fi
+    printf '%s\n' "Exit Claude Code" "Change login" "Copy to me@home.example and continue"
+    case $name in *fixed*) ;; *) printf '%s\n' "Continue, and don't ask again for me@work.example (Work Org) → me@home.example" ;; esac
+  }
+  # Send a message, as Enter in the input box does.
+  say_it() { printf '%s\n' "$1" >> "$HOME/msgs-$name"; hist="$hist❯ $1
+● Got it.
+"; }
   draw() {
     printf '%s' "$buf" > "$HOME/buf-$name"
     printf '\033[H\033[2J%s%s\n' "$hist" "$rule"
     if [ -n "$ask" ]; then
-      printf '  %s\n' "This session belongs to another account" "" "Started as    me@work.example" \
-        "Logged in as  me@home.example (Home Org)" "" "❯ Exit Claude Code" "  Change login" \
-        "  Copy to me@home.example (Home Org) and continue" "" "enter to confirm · esc to exit"
+      if [ "$ask" = which ]; then
+        printf '  %s\n' "This session belongs to another account" "" "Started as    me@work.example (Work Org)" \
+          "Logged in as  me@home.example" ""
+      else
+        printf '  %s\n' "Continue this session as me@home.example?" "" \
+          "Continuing this conversation in a new account shares its history with that account." ""
+      fi
+      k=0
+      while IFS= read -r o; do
+        if [ $k = "$at" ]; then printf '  ❯ %s\n' "$o"; else printf '    %s\n' "$o"; fi; k=$((k + 1))
+      done <<CHOICES
+$(choices)
+CHOICES
+      if [ "$ask" = which ]; then printf '\n  enter to confirm · esc to exit\n'
+      else printf '\n  enter to confirm · esc to cancel\n'; fi
+      case $name in *label*) printf '%s %s ─\n' "$rule" "$name" ;; esac
       return
     fi
     if [ -n "$rcm" ]; then
@@ -161,7 +195,26 @@ $rule
       *lazy*) [ -e "$HOME/slept-$name" ] || { touch "$HOME/slept-$name"; sleep 2.5; } ;;
       *pause*) [ ${#buf} != 4 ] || [ -e "$HOME/slept-$name" ] || { touch "$HOME/slept-$name"; sleep 2.5; } ;;
     esac
-    [ -z "$ask" ] || { case $c in ""|$'\033') exit 0 ;; esac; continue; }
+    if [ -n "$ask" ]; then
+      case $c in
+        $'\033') k=""; IFS= read -r -s -n 2 -t 1 k
+          [ -n "$k" ] || { [ "$ask" = confirm ] || exit 0; ask=which at=3; draw; continue; }
+          case $name in *lag*) sleep 1 ;; *dead*) continue ;; esac
+          o=$(choices | wc -l)
+          case $k in "[A"|OA) at=$(((at + o - 1) % o)) ;; "[B"|OB) at=$(((at + 1) % o)) ;; esac ;;
+        "")
+          o=$(choices | sed -n "$((at + 1))p")
+          printf '%s\n' "$o" >> "$HOME/chose-$name"
+          case $o in
+            Exit*) exit 0 ;;
+            "Go Back") ask=which at=3 ;;
+            "Continue, and"*) ask=confirm at=1 ;;
+            Continue) case $name in *gone*) exit 0 ;; esac
+              ask="" answered=1; [ -z "$held" ] || say_it "$held" ;;
+          esac ;;
+      esac
+      draw; continue
+    fi
     [ -z "$menu" ] || continue
     if [ -n "$rcm" ]; then
       case $c in
@@ -176,10 +229,19 @@ $rule
     case $c in
       $'\177'|$'\010') buf=${buf%?} ;;
       "")
+        # From 2.1.347 on, plain /remote-control turns it on when it's off.
+        case $name in *new*) [ "$buf" != /remote-control ] || [ "$bridge" != null ] || buf="/remote-control " ;; esac
         case $buf in
           /remote-control)
             case $name in *sticky*|*oddheld*) ;; *) [ "$bridge" = null ] || rcm=2 ;; esac ;;
+          "/rename "*)
+            case $name in *norename*) ;; *) jname=${buf#/rename } jsrc=user; record ;; esac ;;
           /remote-control*)
+            case $name in *new*)
+              [ "$buf" = "/remote-control " ] || say_it "${buf#/remote-control }"
+              [ $jsrc = user ] || { jname=made-up-name; record; }
+              buf="/remote-control $jname" ;;
+            esac
             arg=${buf#/remote-control}; arg=${arg# }
             printf '%s' "$arg" > "$HOME/rcname-$name"
             hist="$hist❯ $buf
@@ -200,13 +262,13 @@ $rule
             esac ;;
           ?*)
             case $name in
-              *acct*) ask=1 bridge=null; record; hist="$hist❯ $buf
-" ;;
+              *acct*)
+                if [ -n "$answered" ]; then say_it "$buf"
+                else ask=which at=0 held=$buf bridge=null; record; hist="$hist❯ $buf
+"; fi ;;
               *)
                 case $name in *offagain*) bridge=null; record ;; esac
-                printf '%s\n' "$buf" >> "$HOME/msgs-$name"; hist="$hist❯ $buf
-● Got it.
-" ;;
+                say_it "$buf" ;;
             esac ;;
         esac
         buf="" ;;
@@ -221,7 +283,7 @@ $rule
 
 case $name in
   *live*|*sticky*|*oddheld*|*drop*|*draft*|*menu*|*renamed*|*semi*|*stuck*|*chatty*|*trunc*|*garble*|*twin*|*oddid*|*slowrec*|\
-  *paste*|*longghost*|*pause*|*lazy*|*acct*|*askopen*|*asktalk*|*offagain*)
+  *paste*|*longghost*|*pause*|*lazy*|*acct*|*askopen*|*asktalk*|*offagain*|*new*)
     interactive ;;
   *trust*)
     echo " Quick safety check: Is this a project you created or one you trust?"
