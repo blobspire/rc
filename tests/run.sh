@@ -296,7 +296,7 @@ if command -v python3 >/dev/null; then
   box_of() { cat "$R/buf-$1" 2>/dev/null; }
   tm="env TMUX_TMPDIR=$RC_TEST_TMUX tmux"
   for s in rlive rdrop rdraft rmenu rrenamed rstuck rchatty rtrunc rgarble rtwin roddid rslowrec rsemi rcopy-drop rvictim-drop rforged rpaste rlongghost rpause rlazy rsync-drop \
-    racct raskopen rasktalk roffagain
+    racct raskopen rasktalk roffagain rlabelacct rlagacct rfixedacct rdeadacct rnewacct rnewdrop rnewrenamed rnorenamenew
   do run box -d $s; done
   run box;                check "the list shows a dropped session as off, not its old link" has "rdrop                        (Remote Control off)"
                           check "...and says how to reconnect it" has "Reconnect one with: rc box -r <name>"
@@ -336,21 +336,52 @@ if command -v python3 >/dev/null; then
   run box -r rmenu;       check "-r won't type while a menu is open" has "showing a menu or question"
                           check "...exits 2" code 2
                           check "...and typed nothing" test -z "$(keys rmenu)"
-  # Claude Code asks which account to continue a conversation with on its first message after a login change.
+  # Claude Code asks which account to continue a conversation with on its first message after a login
+  # change. Picking a session to reconnect is the answer, so rc gives it.
+  chose() { cat "$R/chose-$1" 2>/dev/null; }
+  ACCT_YES="Continue, and don't ask again for me@work.example (Work Org) → me@home.example"$'\n'Continue
   run box -r racct -p "test"
-                          check "a message that opens the account question isn't a reconnect" has "'racct' on box is NOT reconnected"
+                          check "a message that opens the account question gets it answered" test "$(chose racct)" = "$ACCT_YES"
+                          check "...says so" has "Claude Code asked which account to continue 'racct' with"
+                          check "...delivers the message, once" test "$(cat "$R/msgs-racct")" = test
+                          check "...turns Remote Control on again, since the question turned it off" has "Reconnected 'racct' on box as 'racct'"
+                          check "...with its link" has "Control URL: https://claude.ai/code/session_TEST_RC_racct"
+                          check "...and exits 0" code 0
+  run box -r racct -p "more"; check "...and it isn't asked again" test "$(chose racct)" = "$ACCT_YES"
+  run box -r raskopen;    check "a question that is already open is answered too, without a message" test "$(chose raskopen)" = "$ACCT_YES"
+                          check "...so what opened it is sent" test "$(cat "$R/msgs-raskopen")" = "typed before"
+                          check "...and the session is reconnected" has "Reconnected 'raskopen'"
+                          check "...exits 0" code 0
+  run box -r rlabelacct -p "test"; check "the question is found above a rule with the session's name in it" test "$(chose rlabelacct)" = "$ACCT_YES"
+                          check "...and the session reconnected" has "Reconnected 'rlabelacct'"
+  run box -r rlagacct -p "test"; check "with slow arrow keys, Enter waits for the right choice" test "$(chose rlagacct)" = "$ACCT_YES"
+                          check "...and the session is reconnected" has "Reconnected 'rlagacct'"
+  run box -r rfixedacct -p "test"
+                          check "a question that doesn't offer to continue isn't a reconnect" has "'rfixedacct' on box is NOT reconnected"
                           check "...nor reported as one, or as sent" eval 'lacks "Reconnected" && lacks "Sent it" && lacks "Control URL"'
                           check "...with what Enter and Esc would do" has "Don't press Enter (Exit is the highlighted choice) or Esc there: both exit Claude Code"
-                          check "...how to answer it, and what to run then" has "(rc box racct), then run this again: rc box -r racct"
+                          check "...how to answer it, and what to run then" has "(rc box rfixedacct), then run this again: rc box -r rfixedacct"
                           check "...and exits 2" code 2
-                          check "...without answering it" test "$(keys racct)" = "/remote-control racct<Enter>test<Enter>"
-                          check "...so the session still runs" alive racct
-  run box -r racct -p "test"; check "-r says when that question is already open" has "belongs to another account\"), so rc typed nothing"
+                          check "...without pressing anything in it" test "$(keys rfixedacct)" = "/remote-control rfixedacct<Enter>test<Enter>"
+                          check "...so the session still runs" alive rfixedacct
+  run box -r rfixedacct -p "test"; check "-r says when that question is already open" has "belongs to another account\"), and rc couldn't answer it"
                           check "...exits 2" code 2
-                          check "...and typed nothing more" test "$(keys racct)" = "/remote-control racct<Enter>test<Enter>"
-  run box -r raskopen;    check "...without a message too" has "Exit is the highlighted choice"
+                          check "...and typed nothing more" test "$(keys rfixedacct)" = "/remote-control rfixedacct<Enter>test<Enter>"
+  run box -r rdeadacct -p "test"; check "when the highlight doesn't move, rc doesn't press Enter" test -z "$(chose rdeadacct)"
                           check "...exits 2" code 2
-                          check "...and typed nothing" test -z "$(keys raskopen)"
+                          check "...and presses one arrow key only" test "$(keys rdeadacct)" = "/remote-control rdeadacct<Enter>test<Enter>"$'\033'
+  # Claude Code 2.1.347 sends what follows /remote-control to Claude as a message.
+  run box -r rnewdrop;    check "newer Claude Code: the name isn't sent as a message" test ! -e "$R/msgs-rnewdrop"
+                          check "...and the page still gets the session's name" test "$(cat "$R/rcname-rnewdrop")" = rnewdrop
+                          check "...and its link is printed" has "Control URL: https://claude.ai/code/session_TEST_RC_rnewdrop"
+                          check "...and exits 0" code 0
+  run box -r rnewrenamed; check "...one named with /rename keeps that name" test "$(cat "$R/rcname-rnewrenamed")" = "Renamed Title"
+                          check "...without renaming it again" test "$(keys rnewrenamed)" = "/remote-control<Enter>"
+  run box -r rnewacct -p "test"; check "...the account question is answered there too" test "$(chose rnewacct)" = "$ACCT_YES"
+                          check "...the message arrives, and only that" test "$(cat "$R/msgs-rnewacct")" = test
+                          check "...and it ends up under its name" test "$(cat "$R/rcname-rnewacct")" = rnewacct
+  run box -r rnorenamenew; check "...a name that can't be set doesn't stop the reconnect" has "Reconnected 'rnorenamenew'"
+                          check "...and rc says the page may have another one" has "rc couldn't set its name"
   run box -r rasktalk;    check "a conversation that quotes the question isn't taken for it" has "showing a menu or question"
   run box -r roffagain -p "test"; check "a link that goes off again after the message isn't a reconnect" has "'roffagain' on box is NOT reconnected"
                           check "...with the screen" has "Got it."
@@ -426,8 +457,8 @@ if command -v python3 >/dev/null; then
   run box -r adrop3 rdraft;  check "-r with several names says which it left alone" has "Reconnected 1 of 2. Not reconnected (see above): rdraft"
                           check "...and why" has "has text in its input box"
                           check "...and exits 2" code 2
-  for s in adrop4 zacct; do run box -d $s; done
-  run box -r zacct adrop4 -p "test"; check "...one whose message opened the account question too" has "Reconnected 1 of 2. Not reconnected (see above): zacct"
+  for s in adrop4 zacct zfixedacct; do run box -d $s; done
+  run box -r zacct zfixedacct adrop4 -p "test"; check "...one whose account question it couldn't answer too" has "Reconnected 2 of 3. Not reconnected (see above): zfixedacct"
                           check "...and exits 2" code 2
   # On a terminal, -r with no name ticks sessions in a list: the dropped ones, sorted, cursor on the first.
   pty() { # pty <wait for> <keys> ... -- <rc arguments>: rc on a terminal of its own, typing the keys
@@ -534,7 +565,7 @@ for f in glob.glob(sys.argv[1] + "/.claude/sessions/*.json"):
                           check "...but each page rc could archive was archived first" test -z "$(link_of llive)"
                           check "a session with unsent text keeps it" test "$(cat "$R/buf-llivedraft")" = "my unsent words"
                           check "...and rc says its page stays" has "until you archive them: llivedraft, loddheld"
-  fresh
+  fresh; run box -d lliveacct
   # shellcheck disable=SC2016  # the quote and $(...) are the point: they must reach claude intact
   EM='o'"'"'k$(id)@home.example'
   pty "Paste code" $'personal\r' "enter: go" $'\r' -- box --login --email "$EM"
@@ -551,8 +582,11 @@ for f in glob.glob(sys.argv[1] + "/.claude/sessions/*.json"):
                           check "...or isn't plain letters and digits" test "$(keys lweirdsticky)" = "/remote-control<Enter>"
                           check "...while one in such a format that did drop is reconnected" has "Reconnected 'loddheld' on box as 'loddheld'"
                           check "...or into the unticked one" test -z "$(keys ldrop)"
-                          check "...sums up" has "Reconnected 2 of 5. Not reconnected (see above): loddsticky, lsticky, lweirdsticky"
+                          check "...sums up" has "Reconnected 3 of 6. Not reconnected (see above): loddsticky, lsticky, lweirdsticky"
                           check "...and exits 2" code 2
+                          check "...answers the account question in a ticked session" test "$(cat "$R/chose-lliveacct")" = "$ACCT_YES"
+                          check "...which is reconnected" has "Reconnected 'lliveacct'"
+                          check "...and told what changed" grep -q "now uses me@home.example" "$R/msgs-lliveacct"
   printf '{"loggedIn": true}\n' > "$R/account.json"
   pty "Paste code" $'same\r' "enter: go" "q" -- box --login
                           check "an account with no id or email to compare isn't taken for the same one" has "Nothing reconnected. Later"
