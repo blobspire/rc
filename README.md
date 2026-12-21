@@ -173,8 +173,8 @@ are its name. With `DIR='~/code'`:
 
 When the first word isn't a folder there, every word is part of the name. The project isn't part
 of the session name, so `rc devbox -k fix-tests` stops it. `-C` turns the lookup off. Claude
-Code's answer to the trust question for `DIR` covers the projects inside it, so a new repo there
-works right away.
+Code asks the trust question once per git repository, even inside a trusted `DIR` (verified with
+Claude Code 2.1.347), so a session in a repo it hasn't seen yet waits for that answer once.
 
 ### Codex
 
@@ -287,8 +287,8 @@ Start with `rc doctor <computer>`. It checks SSH, tmux, Claude Code, the start f
 settings that turn Remote Control off, then starts and stops a test session.
 
 - **"waiting for you to trust" the folder.** Run the attach command rc printed in a terminal,
-  choose "Yes, I trust this folder", and detach with `Ctrl-b d`. Claude Code remembers the
-  answer for that folder and the folders inside it.
+  choose "Yes, I trust this folder" (in a git repository, "…and its repository"), and detach with
+  `Ctrl-b d`. Claude Code remembers the answer for that folder, or for the whole repository.
 - **"needs first-time setup".** Run the command rc prints (Claude Code on that computer, over
   `ssh -t`) once in a terminal, pick a theme, and log in.
 - **"Remote Control isn't available".** rc shows the session's screen. Match the message to the

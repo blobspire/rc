@@ -69,7 +69,8 @@ pick the folder first and answer that question once.
 
 Ask the user where sessions on that computer should start: usually the folder their projects
 live in, such as `~/code`. Its subfolders become projects: `rc <computer> api fix-tests` starts
-session `fix-tests` in `~/code/api`, and trusting `~/code` once covers every project inside it.
+session `fix-tests` in `~/code/api`. Trusting `~/code` doesn't cover a git repository inside it:
+Claude Code asks once per repository (verified on 2.1.347), so a new repo needs one more answer.
 To see which folders Claude Code already trusts there:
 
 ```bash
